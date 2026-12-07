@@ -7,7 +7,7 @@
  */
 window.APP_CONFIG = {
   // วางลิงก์ Web App URL (/exec) ที่ได้จากการ Deploy Google Apps Script ในไฟล์ "รวมข้อสอบซ่อม"
-  GAS_WEB_APP_URL: "",
+  GAS_WEB_APP_URL: "https://script.google.com/macros/s/AKfycbwHBgkYPunTyxDALfWVMgDZWDvZluGSIxO95B445xgsDvgYiy45OsUahel_Gbbh8fTV/exec",
 
   // (ทางเลือก) วาง Google OAuth 2.0 Client ID (Web application) หากต้องการแสดงปุ่ม Sign in with Google แบบ OAuth
   // หากเว้นว่างไว้ ระบบจะเปิดโหมดเข้าสู่ระบบด้วยอีเมล Gmail สำหรับนักเรียน และระบบยืนยัน PIN/OTP สำหรับครูให้อัตโนมัติ
