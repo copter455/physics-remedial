@@ -19,7 +19,7 @@
   <!-- Google Identity Services (Sign in with Google) -->
   <script src="https://accounts.google.com/gsi/client" async defer></script>
 
-  <link rel="stylesheet" href="styles.css?v=20261207" />
+  <link rel="stylesheet" href="styles.css?v=20261207_2" />
 </head>
 <body>
 
@@ -94,7 +94,7 @@
         🔍 ตรวจสอบคะแนนสูงสุด
       </button>
       <button id="tab-btn-admin" type="button" class="tab-btn tab-admin hidden">
-        ⚙️ จัดการระบบ / ตั้งค่า Deadline
+        ⚙️ จัดการข้อสอบ / ตั้งค่าระบบ
       </button>
     </nav>
 
@@ -280,133 +280,418 @@
          ================================================================== -->
     <section id="view-admin" class="hidden">
 
-      <!-- กล่องที่ 1: จัดการรายวิชา & ตั้งเวลา Deadline -->
-      <div class="surface-card admin-section">
-        <div class="section-header">
-          <div>
-            <h2 style="margin: 0; font-size: 20px; color: var(--brand-navy);">⚙️ ตั้งค่ารายวิชาและเวลาปิดรับ (Deadline)</h2>
-            <p style="margin: 4px 0 0 0; font-size: 13.5px; color: var(--ink-secondary);">
-              เพิ่มชีตข้อสอบใหม่ใน Google Sheets แล้วกด “ซิงก์จากชีต” รายวิชาจะปรากฏให้ตั้งค่าทันทีโดยไม่ต้องแก้โค้ด
-            </p>
-          </div>
-          <div style="display: flex; gap: 8px; flex-wrap: wrap;">
-            <a id="link-open-spreadsheet" href="https://docs.google.com/spreadsheets/d/1V_p8D07pA_L3axNhZJkZMmWe6XTla2oJsbk8vJnlzws/edit" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">
-              📄 เปิดไฟล์ Google Sheets
-            </a>
-            <button id="btn-admin-sync" type="button" class="btn btn-secondary btn-sm">
-              🔄 ซิงก์จากชีตล่าสุด
-            </button>
-            <button id="btn-admin-save-all" type="button" class="btn btn-navy btn-sm">
-              💾 บันทึกทุกวิชาพร้อมกัน
-            </button>
-          </div>
-        </div>
-
-        <div id="admin-subjects-container" class="admin-subject-list"></div>
+      <!-- เมนูย่อยในโหมดครู Admin -->
+      <div class="admin-subnav" role="tablist" aria-label="เมนูจัดการสำหรับครู">
+        <button id="adm-subtab-questions" type="button" class="admin-subtab-btn active">
+          📝 คลังข้อสอบ &amp; เพิ่มโจทย์บนเว็บ
+        </button>
+        <button id="adm-subtab-settings" type="button" class="admin-subtab-btn">
+          ⏰ ตั้งค่าวิชา &amp; Deadline
+        </button>
+        <button id="adm-subtab-scores" type="button" class="admin-subtab-btn">
+          📊 รายงานคะแนน &amp; Export CSV
+        </button>
       </div>
 
-      <!-- กล่องที่ 2: ดูตารางคะแนน กรองแยกวิชา/ห้อง และ Export CSV -->
-      <div class="surface-card admin-section">
-        <div class="section-header">
-          <div>
-            <h2 style="margin: 0; font-size: 20px; color: var(--brand-navy);">📊 รายงานคะแนนนักเรียน &amp; Export แยกวิชา</h2>
-            <p style="margin: 4px 0 0 0; font-size: 13.5px; color: var(--ink-secondary);">
-              กรองดูเฉพาะคะแนนสูงสุดของแต่ละคน หรือประวัติการส่งทั้งหมด และดาวน์โหลดเป็นไฟล์ CSV สำหรับ Excel ได้ทันที
+      <!-- ================================================================
+           ADMIN SUB-VIEW 1: คลังข้อสอบ & เพิ่ม/แก้ไขโจทย์ + แนบรูปภาพบนเว็บ
+           ================================================================ -->
+      <div id="admin-pane-questions">
+        <div class="surface-card admin-section">
+          <div class="section-header">
+            <div>
+              <h2 style="margin: 0; font-size: 20px; color: var(--brand-navy);">📝 จัดการคลังข้อสอบและแนบรูปภาพผ่านหน้าเว็บ</h2>
+              <p style="margin: 4px 0 0 0; font-size: 13.5px; color: var(--ink-secondary);">
+                พิมพ์โจทย์ สมการฟิสิกส์ (<code>$...$</code>) และแนบรูปภาพหรือกด <strong>Cmd+V / Ctrl+V</strong> วางภาพแคปหน้าจอได้ทันที ระบบจะอัปโหลดเข้า Google Drive และบันทึกลงชีตให้อัตโนมัติ
+              </p>
+            </div>
+            <button id="btn-qb-open-new-subject" type="button" class="btn btn-navy btn-sm">
+              + สร้างรายวิชาใหม่
+            </button>
+          </div>
+
+          <!-- แถบเลือกวิชาที่จะแก้ไขโจทย์ -->
+          <div class="qb-toolbar">
+            <div class="qb-subject-picker">
+              <div class="form-group" style="flex: 1; min-width: 200px;">
+                <label class="form-label" for="qb-select-subject">เลือกรายวิชาที่ต้องการจัดการข้อสอบ</label>
+                <select id="qb-select-subject" class="form-select"></select>
+              </div>
+              <button id="btn-qb-rename-subject" type="button" class="btn btn-secondary btn-sm" style="min-height: 44px;">
+                ✏️ เปลี่ยนชื่อวิชา
+              </button>
+              <button id="btn-qb-delete-subject" type="button" class="btn btn-danger-outline btn-sm" style="min-height: 44px;">
+                🗑️ ลบวิชานี้
+              </button>
+            </div>
+
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <button id="btn-qb-reload-list" type="button" class="btn btn-ghost btn-sm" style="min-height: 44px;">
+                ↻ โหลดโจทย์ใหม่
+              </button>
+              <button id="btn-qb-new-question" type="button" class="btn btn-primary" style="min-height: 44px;">
+                + เพิ่มข้อสอบข้อใหม่
+              </button>
+            </div>
+          </div>
+
+          <!-- ฟอร์มเพิ่ม / แก้ไขข้อสอบ (พับเก็บได้) -->
+          <div id="q-editor-panel" class="q-editor-panel hidden">
+            <div class="section-header" style="margin-bottom: 12px;">
+              <h3 id="q-editor-heading" style="margin: 0; font-size: 18px; color: var(--brand-navy);">
+                ➕ เพิ่มข้อสอบข้อใหม่
+              </h3>
+              <button id="btn-q-editor-close" type="button" class="btn btn-ghost btn-sm">
+                ✕ ปิดฟอร์ม
+              </button>
+            </div>
+
+            <form id="form-question-editor">
+              <!-- โจทย์ -->
+              <div class="form-group" style="margin-bottom: 12px;">
+                <label class="form-label" for="qe-question-text">
+                  ข้อความโจทย์ <span style="font-weight: 400; color: var(--ink-muted);">(รองรับหลายบรรทัดและสมการ LaTeX เช่น <code>$T = 2\pi\sqrt{\dfrac{L}{g}}$</code> — เว้นว่างได้หากโจทย์เป็นรูปภาพล้วน)</span>
+                </label>
+
+                <!-- แถบปุ่มลัดสมการฟิสิกส์ -->
+                <div class="math-quick-bar" aria-label="ปุ่มลัดแทรกสมการฟิสิกส์">
+                  <span style="font-size: 12px; color: var(--ink-muted); margin-right: 4px;">แทรกสมการด่วน:</span>
+                  <button type="button" class="math-chip-btn" data-insert-latex="$\dfrac{a}{b}$">เศษส่วน</button>
+                  <button type="button" class="math-chip-btn" data-insert-latex="$\sqrt{x}$">√ รูท</button>
+                  <button type="button" class="math-chip-btn" data-insert-latex="$x^{2}$">ยกกำลัง</button>
+                  <button type="button" class="math-chip-btn" data-insert-latex="$x_{1}$">ตัวห้อย</button>
+                  <button type="button" class="math-chip-btn" data-insert-latex="$\pi$">π</button>
+                  <button type="button" class="math-chip-btn" data-insert-latex="$\theta$">θ</button>
+                  <button type="button" class="math-chip-btn" data-insert-latex="$\omega$">ω</button>
+                  <button type="button" class="math-chip-btn" data-insert-latex="$\Delta$">Δ</button>
+                  <button type="button" class="math-chip-btn" data-insert-latex="$\times 10^{n}$">×10ⁿ</button>
+                </div>
+
+                <textarea
+                  id="qe-question-text"
+                  class="form-textarea"
+                  placeholder="พิมพ์โจทย์ที่นี่... (หรือคลิกช่องนี้แล้วกด Cmd+V / Ctrl+V เพื่อวางภาพโจทย์จาก Clipboard ได้เลย)"
+                ></textarea>
+              </div>
+
+              <!-- รูปประกอบโจทย์ -->
+              <div class="form-group">
+                <label class="form-label">รูปภาพประกอบโจทย์ (ถ้ามี)</label>
+                <div class="img-upload-zone" data-upload-slot="q">
+                  <div class="img-upload-controls">
+                    <label class="btn btn-secondary btn-sm" style="cursor: pointer; margin: 0;">
+                      📷 เลือกไฟล์รูปโจทย์
+                      <input type="file" accept="image/*" class="hidden qe-file-input" data-slot="q" />
+                    </label>
+                    <input
+                      type="url"
+                      id="qe-img-q"
+                      class="form-input qe-img-url-input"
+                      data-slot="q"
+                      placeholder="หรือวางลิงก์รูป / ลากไฟล์รูปมาวาง / กด Cmd+V วางภาพแคปหน้าจอ"
+                    />
+                    <button type="button" class="btn btn-ghost btn-sm qe-clear-img-btn hidden" data-slot="q">
+                      ✕ ลบรูป
+                    </button>
+                  </div>
+                  <div id="qe-img-status-q" style="font-size: 12.5px; color: var(--ink-muted);" class="hidden"></div>
+                  <div id="qe-img-preview-wrap-q" class="img-preview-box hidden">
+                    <img id="qe-img-preview-q" class="img-preview-thumb" src="" alt="ตัวอย่างรูปโจทย์" />
+                  </div>
+                </div>
+              </div>
+
+              <!-- ตัวเลือก 1 - 4 พร้อมปุ่มเลือกข้อที่เป็นเฉลย -->
+              <div style="margin-top: 18px;">
+                <label class="form-label" style="display: block; margin-bottom: 4px;">
+                  ตัวเลือกคำตอบ 1–4 และคลิกเลือก <span style="color: var(--status-success);">“เป็นเฉลยที่ถูกต้อง”</span> 1 ข้อ
+                </label>
+                <p style="margin: 0 0 8px 0; font-size: 13px; color: var(--ink-muted);">
+                  แต่ละตัวเลือกจะใส่เป็นข้อความอย่างเดียว รูปภาพอย่างเดียว หรือใส่ทั้งข้อความและรูปภาพคู่กันก็ได้ (คลิกในกรอบตัวเลือกแล้วกด Cmd+V วางรูปของตัวเลือกนั้นได้ทันที)
+                </p>
+
+                <div class="editor-choices-grid">
+                  <!-- ตัวเลือก 1 -->
+                  <div class="editor-choice-card" id="qe-choice-card-1" data-choice-slot="1">
+                    <div class="editor-choice-top">
+                      <strong style="font-size: 15px; color: var(--brand-navy);">ตัวเลือกที่ 1</strong>
+                      <label class="correct-radio-label">
+                        <input type="radio" name="qe_correct_choice" value="1" />
+                        <span>เป็นเฉลยที่ถูกต้อง</span>
+                      </label>
+                    </div>
+                    <input type="text" id="qe-c1-text" class="form-input" placeholder="ข้อความตัวเลือกที่ 1 (หรือเว้นว่างถ้าใช้รูป)" />
+                    <div class="img-upload-zone" data-upload-slot="c1">
+                      <div class="img-upload-controls">
+                        <label class="btn btn-secondary btn-sm" style="cursor: pointer; margin: 0;">
+                          🖼️ รูปตัวเลือก 1
+                          <input type="file" accept="image/*" class="hidden qe-file-input" data-slot="c1" />
+                        </label>
+                        <input type="url" id="qe-img-c1" class="form-input qe-img-url-input" data-slot="c1" placeholder="ลิงก์รูป หรือกด Cmd+V วางรูป" />
+                        <button type="button" class="btn btn-ghost btn-sm qe-clear-img-btn hidden" data-slot="c1">✕</button>
+                      </div>
+                      <div id="qe-img-status-c1" style="font-size: 12px; color: var(--ink-muted);" class="hidden"></div>
+                      <div id="qe-img-preview-wrap-c1" class="img-preview-box hidden">
+                        <img id="qe-img-preview-c1" class="img-preview-thumb" src="" alt="ตัวอย่างรูปตัวเลือก 1" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- ตัวเลือก 2 -->
+                  <div class="editor-choice-card" id="qe-choice-card-2" data-choice-slot="2">
+                    <div class="editor-choice-top">
+                      <strong style="font-size: 15px; color: var(--brand-navy);">ตัวเลือกที่ 2</strong>
+                      <label class="correct-radio-label">
+                        <input type="radio" name="qe_correct_choice" value="2" />
+                        <span>เป็นเฉลยที่ถูกต้อง</span>
+                      </label>
+                    </div>
+                    <input type="text" id="qe-c2-text" class="form-input" placeholder="ข้อความตัวเลือกที่ 2 (หรือเว้นว่างถ้าใช้รูป)" />
+                    <div class="img-upload-zone" data-upload-slot="c2">
+                      <div class="img-upload-controls">
+                        <label class="btn btn-secondary btn-sm" style="cursor: pointer; margin: 0;">
+                          🖼️ รูปตัวเลือก 2
+                          <input type="file" accept="image/*" class="hidden qe-file-input" data-slot="c2" />
+                        </label>
+                        <input type="url" id="qe-img-c2" class="form-input qe-img-url-input" data-slot="c2" placeholder="ลิงก์รูป หรือกด Cmd+V วางรูป" />
+                        <button type="button" class="btn btn-ghost btn-sm qe-clear-img-btn hidden" data-slot="c2">✕</button>
+                      </div>
+                      <div id="qe-img-status-c2" style="font-size: 12px; color: var(--ink-muted);" class="hidden"></div>
+                      <div id="qe-img-preview-wrap-c2" class="img-preview-box hidden">
+                        <img id="qe-img-preview-c2" class="img-preview-thumb" src="" alt="ตัวอย่างรูปตัวเลือก 2" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- ตัวเลือก 3 -->
+                  <div class="editor-choice-card" id="qe-choice-card-3" data-choice-slot="3">
+                    <div class="editor-choice-top">
+                      <strong style="font-size: 15px; color: var(--brand-navy);">ตัวเลือกที่ 3</strong>
+                      <label class="correct-radio-label">
+                        <input type="radio" name="qe_correct_choice" value="3" />
+                        <span>เป็นเฉลยที่ถูกต้อง</span>
+                      </label>
+                    </div>
+                    <input type="text" id="qe-c3-text" class="form-input" placeholder="ข้อความตัวเลือกที่ 3 (หรือเว้นว่างถ้าใช้รูป)" />
+                    <div class="img-upload-zone" data-upload-slot="c3">
+                      <div class="img-upload-controls">
+                        <label class="btn btn-secondary btn-sm" style="cursor: pointer; margin: 0;">
+                          🖼️ รูปตัวเลือก 3
+                          <input type="file" accept="image/*" class="hidden qe-file-input" data-slot="c3" />
+                        </label>
+                        <input type="url" id="qe-img-c3" class="form-input qe-img-url-input" data-slot="c3" placeholder="ลิงก์รูป หรือกด Cmd+V วางรูป" />
+                        <button type="button" class="btn btn-ghost btn-sm qe-clear-img-btn hidden" data-slot="c3">✕</button>
+                      </div>
+                      <div id="qe-img-status-c3" style="font-size: 12px; color: var(--ink-muted);" class="hidden"></div>
+                      <div id="qe-img-preview-wrap-c3" class="img-preview-box hidden">
+                        <img id="qe-img-preview-c3" class="img-preview-thumb" src="" alt="ตัวอย่างรูปตัวเลือก 3" />
+                      </div>
+                    </div>
+                  </div>
+
+                  <!-- ตัวเลือก 4 -->
+                  <div class="editor-choice-card" id="qe-choice-card-4" data-choice-slot="4">
+                    <div class="editor-choice-top">
+                      <strong style="font-size: 15px; color: var(--brand-navy);">ตัวเลือกที่ 4</strong>
+                      <label class="correct-radio-label">
+                        <input type="radio" name="qe_correct_choice" value="4" />
+                        <span>เป็นเฉลยที่ถูกต้อง</span>
+                      </label>
+                    </div>
+                    <input type="text" id="qe-c4-text" class="form-input" placeholder="ข้อความตัวเลือกที่ 4 (หรือเว้นว่างถ้าใช้รูป)" />
+                    <div class="img-upload-zone" data-upload-slot="c4">
+                      <div class="img-upload-controls">
+                        <label class="btn btn-secondary btn-sm" style="cursor: pointer; margin: 0;">
+                          🖼️ รูปตัวเลือก 4
+                          <input type="file" accept="image/*" class="hidden qe-file-input" data-slot="c4" />
+                        </label>
+                        <input type="url" id="qe-img-c4" class="form-input qe-img-url-input" data-slot="c4" placeholder="ลิงก์รูป หรือกด Cmd+V วางรูป" />
+                        <button type="button" class="btn btn-ghost btn-sm qe-clear-img-btn hidden" data-slot="c4">✕</button>
+                      </div>
+                      <div id="qe-img-status-c4" style="font-size: 12px; color: var(--ink-muted);" class="hidden"></div>
+                      <div id="qe-img-preview-wrap-c4" class="img-preview-box hidden">
+                        <img id="qe-img-preview-c4" class="img-preview-thumb" src="" alt="ตัวอย่างรูปตัวเลือก 4" />
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <!-- กล่องดูตัวอย่างโจทย์จริง (Live Preview) -->
+              <div class="live-preview-box">
+                <p style="margin: 0 0 10px 0; font-size: 13px; font-weight: 700; color: var(--ink-secondary);">
+                  👁️ ตัวอย่างการแสดงผลที่นักเรียนจะเห็น (Live Preview):
+                </p>
+                <div id="qe-live-preview-content" class="question-card" style="margin: 0;"></div>
+              </div>
+
+              <div style="display: flex; justify-content: flex-end; gap: 10px; margin-top: 18px; flex-wrap: wrap;">
+                <button id="btn-qe-cancel" type="button" class="btn btn-ghost">
+                  ยกเลิก
+                </button>
+                <button id="btn-qe-save-and-next" type="button" class="btn btn-secondary">
+                  💾 บันทึกและเพิ่มข้อถัดไปทันที
+                </button>
+                <button id="btn-qe-save" type="submit" class="btn btn-success">
+                  💾 บันทึกข้อสอบ
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <!-- ส่วนแสดงรายการข้อสอบทั้งหมดของวิชานี้ -->
+          <div class="section-header" style="margin-top: 8px;">
+            <p id="qb-count-heading" class="section-label" style="font-size: 15px;">
+              รายการข้อสอบในคลัง (0 ข้อ)
             </p>
+            <input
+              type="text"
+              id="qb-search-input"
+              class="form-input"
+              placeholder="ค้นหาข้อความในโจทย์..."
+              style="max-width: 280px; min-height: 38px; padding: 6px 12px; font-size: 14px;"
+            />
           </div>
-          <button id="btn-admin-export-csv" type="button" class="btn btn-success btn-sm">
-            📥 ดาวน์โหลด CSV ตามตัวกรอง
-          </button>
-        </div>
 
-        <div class="admin-filter-bar">
-          <div class="form-group">
-            <label class="form-label" for="admin-filter-subject">รายวิชา</label>
-            <select id="admin-filter-subject" class="form-select">
-              <option value="ALL">ทุกวิชา</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="admin-filter-room">ห้องเรียน</label>
-            <select id="admin-filter-room" class="form-select">
-              <option value="ALL">ทุกห้อง</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="admin-filter-mode">รูปแบบแสดงผล</label>
-            <select id="admin-filter-mode" class="form-select">
-              <option value="BEST">คะแนนสูงสุดรายบุคคล (แยกวิชา)</option>
-              <option value="ALL_ATTEMPTS">ประวัติการส่งทั้งหมดทุกครั้ง</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="admin-filter-status">ผลการสอบ</label>
-            <select id="admin-filter-status" class="form-select">
-              <option value="ALL">ทั้งหมด</option>
-              <option value="PASS">เฉพาะคนที่ผ่านเกณฑ์</option>
-              <option value="FAIL">เฉพาะคนที่ยังไม่ผ่าน</option>
-            </select>
-          </div>
-          <div class="form-group">
-            <label class="form-label" for="admin-filter-search">ค้นหาชื่อ / รหัสนักเรียน</label>
-            <input type="text" id="admin-filter-search" class="form-input" placeholder="พิมพ์ชื่อ หรือ รหัส..." />
-          </div>
-        </div>
-
-        <div class="stats-row">
-          <div class="stat-box">
-            <span class="stat-box-label">จำนวนรายการที่แสดง</span>
-            <span id="admin-stat-count" class="stat-box-val">0</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-box-label">ผ่านเกณฑ์แล้ว</span>
-            <span id="admin-stat-passed" class="stat-box-val" style="color: var(--status-success);">0</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-box-label">ยังไม่ผ่านเกณฑ์</span>
-            <span id="admin-stat-failed" class="stat-box-val" style="color: var(--status-danger);">0</span>
-          </div>
-          <div class="stat-box">
-            <span class="stat-box-label">คะแนนเฉลี่ย</span>
-            <span id="admin-stat-avg" class="stat-box-val">0.0</span>
-          </div>
-        </div>
-
-        <div class="table-scroll">
-          <table class="data-table">
-            <thead>
-              <tr>
-                <th>วิชา</th>
-                <th>ห้อง</th>
-                <th>เลขที่</th>
-                <th>รหัสนักเรียน</th>
-                <th>ชื่อ-นามสกุล</th>
-                <th>ตอน</th>
-                <th>คะแนน</th>
-                <th>ผลการสอบ</th>
-                <th>จำนวนครั้ง / เวลาส่งล่าสุด</th>
-              </tr>
-            </thead>
-            <tbody id="admin-scores-tbody">
-              <tr>
-                <td colspan="9" style="text-align: center; padding: 24px; color: var(--ink-muted);">ยังไม่มีข้อมูลคะแนน</td>
-              </tr>
-            </tbody>
-          </table>
+          <div id="qb-questions-list" class="admin-q-list"></div>
         </div>
       </div>
 
-      <!-- กล่องที่ 3: ตั้งค่ารหัส PIN ครู -->
-      <div class="surface-card">
-        <h3 style="margin: 0 0 6px 0; font-size: 17px; color: var(--brand-navy);">🔐 เปลี่ยนรหัส PIN สำหรับเข้าหน้า Admin</h3>
-        <p style="margin: 0 0 14px 0; font-size: 13.5px; color: var(--ink-secondary);">
-          ใช้สำหรับยืนยันตัวตนเมื่อครูเข้าสู่ระบบด้วยอีเมล <code>chawanon4555@gmail.com</code> (หรือดูรหัสปัจจุบันได้ที่ชีต <code>_ตั้งค่าวิชา</code> ช่อง <code>J2</code>)
-        </p>
-        <div style="display: flex; gap: 10px; max-width: 420px; flex-wrap: wrap;">
-          <input type="password" id="input-admin-new-pin" class="form-input" placeholder="ตั้งรหัส PIN ใหม่ (อย่างน้อย 4 ตัว)" style="flex: 1; min-width: 200px;" />
-          <button id="btn-admin-save-pin" type="button" class="btn btn-secondary">
-            บันทึกรหัส PIN
-          </button>
+      <!-- ================================================================
+           ADMIN SUB-VIEW 2: ตั้งค่ารายวิชา & เวลาปิดรับ (Deadline)
+           ================================================================ -->
+      <div id="admin-pane-settings" class="hidden">
+        <div class="surface-card admin-section">
+          <div class="section-header">
+            <div>
+              <h2 style="margin: 0; font-size: 20px; color: var(--brand-navy);">⏰ ตั้งค่ารายวิชาและเวลาปิดรับ (Deadline)</h2>
+              <p style="margin: 4px 0 0 0; font-size: 13.5px; color: var(--ink-secondary);">
+                กำหนดวัน-เวลาปิดรับคำตอบ เปิด/ซ่อนวิชา จำนวนข้อสุ่ม และเกณฑ์คะแนนผ่านได้ทันทีโดยไม่ต้องแก้โค้ด
+              </p>
+            </div>
+            <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+              <a id="link-open-spreadsheet" href="https://docs.google.com/spreadsheets/d/1V_p8D07pA_L3axNhZJkZMmWe6XTla2oJsbk8vJnlzws/edit" target="_blank" rel="noopener" class="btn btn-secondary btn-sm">
+                📄 เปิดไฟล์ Google Sheets
+              </a>
+              <button id="btn-admin-sync" type="button" class="btn btn-secondary btn-sm">
+                🔄 ซิงก์ข้อมูลล่าสุด
+              </button>
+              <button id="btn-admin-save-all" type="button" class="btn btn-navy btn-sm">
+                💾 บันทึกทุกวิชาพร้อมกัน
+              </button>
+            </div>
+          </div>
+
+          <div id="admin-subjects-container" class="admin-subject-list"></div>
+        </div>
+
+        <!-- ตั้งค่ารหัส PIN ครู -->
+        <div class="surface-card">
+          <h3 style="margin: 0 0 6px 0; font-size: 17px; color: var(--brand-navy);">🔐 เปลี่ยนรหัส PIN สำหรับเข้าหน้า Admin</h3>
+          <p style="margin: 0 0 14px 0; font-size: 13.5px; color: var(--ink-secondary);">
+            ใช้สำหรับยืนยันตัวตนเมื่อครูเข้าสู่ระบบด้วยอีเมล <code>chawanon4555@gmail.com</code> (หรือดูรหัสปัจจุบันได้ที่ชีต <code>_ตั้งค่าวิชา</code> ช่อง <code>J2</code>)
+          </p>
+          <div style="display: flex; gap: 10px; max-width: 420px; flex-wrap: wrap;">
+            <input type="password" id="input-admin-new-pin" class="form-input" placeholder="ตั้งรหัส PIN ใหม่ (อย่างน้อย 4 ตัว)" style="flex: 1; min-width: 200px;" />
+            <button id="btn-admin-save-pin" type="button" class="btn btn-secondary">
+              บันทึกรหัส PIN
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <!-- ================================================================
+           ADMIN SUB-VIEW 3: ดูตารางคะแนน กรองแยกวิชา/ห้อง และ Export CSV
+           ================================================================ -->
+      <div id="admin-pane-scores" class="hidden">
+        <div class="surface-card admin-section">
+          <div class="section-header">
+            <div>
+              <h2 style="margin: 0; font-size: 20px; color: var(--brand-navy);">📊 รายงานคะแนนนักเรียน &amp; Export แยกวิชา</h2>
+              <p style="margin: 4px 0 0 0; font-size: 13.5px; color: var(--ink-secondary);">
+                กรองดูเฉพาะคะแนนสูงสุดของแต่ละคน หรือประวัติการส่งทั้งหมด และดาวน์โหลดเป็นไฟล์ CSV สำหรับ Excel ได้ทันที
+              </p>
+            </div>
+            <button id="btn-admin-export-csv" type="button" class="btn btn-success btn-sm">
+              📥 ดาวน์โหลด CSV ตามตัวกรอง
+            </button>
+          </div>
+
+          <div class="admin-filter-bar">
+            <div class="form-group">
+              <label class="form-label" for="admin-filter-subject">รายวิชา</label>
+              <select id="admin-filter-subject" class="form-select">
+                <option value="ALL">ทุกวิชา</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="admin-filter-room">ห้องเรียน</label>
+              <select id="admin-filter-room" class="form-select">
+                <option value="ALL">ทุกห้อง</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="admin-filter-mode">รูปแบบแสดงผล</label>
+              <select id="admin-filter-mode" class="form-select">
+                <option value="BEST">คะแนนสูงสุดรายบุคคล (แยกวิชา)</option>
+                <option value="ALL_ATTEMPTS">ประวัติการส่งทั้งหมดทุกครั้ง</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="admin-filter-status">ผลการสอบ</label>
+              <select id="admin-filter-status" class="form-select">
+                <option value="ALL">ทั้งหมด</option>
+                <option value="PASS">เฉพาะคนที่ผ่านเกณฑ์</option>
+                <option value="FAIL">เฉพาะคนที่ยังไม่ผ่าน</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="admin-filter-search">ค้นหาชื่อ / รหัสนักเรียน</label>
+              <input type="text" id="admin-filter-search" class="form-input" placeholder="พิมพ์ชื่อ หรือ รหัส..." />
+            </div>
+          </div>
+
+          <div class="stats-row">
+            <div class="stat-box">
+              <span class="stat-box-label">จำนวนรายการที่แสดง</span>
+              <span id="admin-stat-count" class="stat-box-val">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-box-label">ผ่านเกณฑ์แล้ว</span>
+              <span id="admin-stat-passed" class="stat-box-val" style="color: var(--status-success);">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-box-label">ยังไม่ผ่านเกณฑ์</span>
+              <span id="admin-stat-failed" class="stat-box-val" style="color: var(--status-danger);">0</span>
+            </div>
+            <div class="stat-box">
+              <span class="stat-box-label">คะแนนเฉลี่ย</span>
+              <span id="admin-stat-avg" class="stat-box-val">0.0</span>
+            </div>
+          </div>
+
+          <div class="table-scroll">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>วิชา</th>
+                  <th>ห้อง</th>
+                  <th>เลขที่</th>
+                  <th>รหัสนักเรียน</th>
+                  <th>ชื่อ-นามสกุล</th>
+                  <th>ตอน</th>
+                  <th>คะแนน</th>
+                  <th>ผลการสอบ</th>
+                  <th>จำนวนครั้ง / เวลาส่งล่าสุด</th>
+                </tr>
+              </thead>
+              <tbody id="admin-scores-tbody">
+                <tr>
+                  <td colspan="9" style="text-align: center; padding: 24px; color: var(--ink-muted);">ยังไม่มีข้อมูลคะแนน</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -425,7 +710,7 @@
       </div>
       <p style="margin: 0 0 14px 0; font-size: 14px; color: var(--ink-secondary);">
         ระบบจะช่วยจดจำ <strong>ชื่อ ห้อง เลขที่ รหัสนักเรียน</strong> และประวัติคะแนนให้อัตโนมัติ ไม่ต้องพิมพ์ใหม่ทุกครั้งที่สอบซ้ำ
-        (สำหรับครู ล็อกอินด้วย Gmail ครูเพื่อตั้งค่า Deadline ได้เลย)
+        (สำหรับครู ล็อกอินด้วย Gmail ครูเพื่อเพิ่มโจทย์และตั้งค่า Deadline ได้เลย)
       </p>
 
       <!-- ปุ่ม Sign in with Google ทางการ (แสดงอัตโนมัติเมื่อมี GOOGLE_CLIENT_ID) -->
@@ -542,7 +827,7 @@
         <button id="btn-close-setup" type="button" class="btn btn-ghost btn-sm">✕</button>
       </div>
       <p style="margin: 0 0 14px 0; font-size: 14px; color: var(--ink-secondary);">
-        วางลิงก์ <strong>Web App URL</strong> (ที่ลงท้ายด้วย <code>/exec</code>) จากการ Deploy โค้ดในไฟล์ Google Sheets <strong>“รวมข้อสอบซ่อม”</strong> เพื่อทดสอบการเชื่อมต่อ (และสามารถบันทึกลงไฟล์ <code>config.js</code> บน GitHub เพื่อให้ลิงก์หลักใช้งานถาวรสำหรับนักเรียนทุกคน)
+        วางลิงก์ <strong>Web App URL</strong> (ที่ลงท้ายด้วย <code>/exec</code>) จากการ Deploy โค้ดในไฟล์ Google Sheets <strong>“รวมข้อสอบซ่อม”</strong> เพื่อทดสอบการเชื่อมต่อ
       </p>
 
       <form id="form-save-setup">
@@ -578,6 +863,45 @@
     </div>
   </div>
 
+  <!-- ====================================================================
+       MODAL 4: สร้างรายวิชาใหม่บนเว็บ (สำหรับครู Admin)
+       ==================================================================== -->
+  <div id="modal-create-subject" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="modal-create-subject-title">
+    <div class="modal-card">
+      <div class="modal-head">
+        <h2 id="modal-create-subject-title" class="modal-title">+ สร้างรายวิชาสอบซ่อมใหม่</h2>
+        <button id="btn-close-create-subject" type="button" class="btn btn-ghost btn-sm">✕</button>
+      </div>
+      <p style="margin: 0 0 14px 0; font-size: 14px; color: var(--ink-secondary);">
+        ระบบจะสร้างแท็บชีตวิชาใหม่ในไฟล์ Google Sheets <strong>“รวมข้อสอบซ่อม”</strong> พร้อมตั้งค่าเริ่มต้นให้อัตโนมัติ
+      </p>
+      <form id="form-create-subject">
+        <div class="form-group" style="margin-bottom: 12px;">
+          <label class="form-label" for="new-sub-name">ชื่อวิชา / หัวข้อสอบ (เช่น คลื่นกล, ไฟฟ้าสถิต, แสง)</label>
+          <input type="text" id="new-sub-name" class="form-input" placeholder="เช่น คลื่นกล" required />
+        </div>
+        <div class="form-grid" style="margin-bottom: 14px;">
+          <div class="form-group">
+            <label class="form-label" for="new-sub-qcount">จำนวนข้อที่สุ่ม</label>
+            <input type="number" id="new-sub-qcount" class="form-input" min="1" max="200" value="10" required />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="new-sub-pass">เกณฑ์คะแนนผ่าน</label>
+            <input type="number" id="new-sub-pass" class="form-input" min="1" max="200" step="0.5" value="9" required />
+          </div>
+        </div>
+        <label class="switch-label" style="margin-bottom: 18px;">
+          <input type="checkbox" id="new-sub-visible" checked />
+          <span>เปิดแสดงให้นักเรียนเห็นทันทีเมื่อเพิ่มโจทย์เสร็จ</span>
+        </label>
+        <div style="display: flex; justify-content: flex-end; gap: 8px;">
+          <button id="btn-cancel-create-subject" type="button" class="btn btn-ghost">ยกเลิก</button>
+          <button id="btn-submit-create-subject" type="submit" class="btn btn-navy">สร้างรายวิชา</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
   <!-- Lightbox ขยายรูปโจทย์/ตัวเลือกเต็มจอ -->
   <div id="lightbox-overlay" class="lightbox-overlay hidden" role="dialog" aria-label="ภาพขยายประกอบข้อสอบ">
     <img id="lightbox-img" src="" alt="ภาพขยายประกอบข้อสอบ" />
@@ -586,7 +910,7 @@
   <!-- Toast Stack -->
   <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
 
-  <script src="config.js?v=20261207"></script>
-  <script src="app.js?v=20261207"></script>
+  <script src="config.js?v=20261207_2"></script>
+  <script src="app.js?v=20261207_2"></script>
 </body>
 </html>

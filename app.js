@@ -48,13 +48,19 @@
       lastSubmittedStudent: null
     },
 
-    // Admin Dashboard Cache
+    // Admin Dashboard & Web Question Editor State
     admin: {
       loaded: false,
+      activeSubTab: "questions", // 'questions' | 'settings' | 'scores'
       spreadsheetUrl: "",
       subjects: [],
       records: [],
-      filteredRows: []
+      filteredRows: [],
+      qbSelectedSubject: "",
+      qbQuestions: [],
+      editingSheetRow: null,
+      uploadingSlots: {},
+      lastFocusedMathInput: null
     }
   };
 
@@ -1394,6 +1400,8 @@
       renderAdminSubjectConfigs();
       populateAdminScoreFilters();
       renderAdminScoresTable();
+      populateQbSubjectSelect();
+      await loadAdminQuestionsForSubject(state.admin.qbSelectedSubject);
 
       if (showSyncToast) {
         showToast("ซิงก์รายวิชาและข้อมูลคะแนนล่าสุดจาก Google Sheets เรียบร้อย!", "success");
@@ -1888,6 +1896,732 @@
   }
 
   /* ==========================================================================
+     8B. Admin Web Question Bank Editor, Subject CRUD & Image Upload / Paste
+     ========================================================================== */
+
+  function switchAdminSubTab(subTab) {
+    state.admin.activeSubTab = subTab;
+    document.getElementById("adm-subtab-questions").classList.toggle("active", subTab === "questions");
+    document.getElementById("adm-subtab-settings").classList.toggle("active", subTab === "settings");
+    document.getElementById("adm-subtab-scores").classList.toggle("active", subTab === "scores");
+
+    document.getElementById("admin-pane-questions").classList.toggle("hidden", subTab !== "questions");
+    document.getElementById("admin-pane-settings").classList.toggle("hidden", subTab !== "settings");
+    document.getElementById("admin-pane-scores").classList.toggle("hidden", subTab !== "scores");
+  }
+
+  function normalizeClientImageUrl(val) {
+    const raw = String(val || "").trim();
+    if (!raw) return "";
+    const fileMatch = raw.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
+    if (fileMatch && fileMatch[1]) {
+      return "https://lh3.googleusercontent.com/d/" + fileMatch[1];
+    }
+    const idParamMatch = raw.match(/drive\.google\.com\/(?:open|uc|thumbnail)\?[^#]*?(?:id=)([a-zA-Z0-9_-]+)/);
+    if (idParamMatch && idParamMatch[1]) {
+      return "https://lh3.googleusercontent.com/d/" + idParamMatch[1];
+    }
+    return raw;
+  }
+
+  function syncAdminSubjectsToPublicState(adminSubjects) {
+    state.admin.subjects = adminSubjects || [];
+    state.subjects = state.admin.subjects.filter(function (s) { return s.visible; });
+    if (state.subjects.length > 0 && !state.subjects.some(function (s) { return s.sheetName === state.selectedSubjectName; })) {
+      state.selectedSubjectName = state.subjects[0].sheetName;
+    }
+    renderSubjectGrid();
+    renderSelectedSubjectPanel();
+    populateSearchSubjectDropdown();
+    renderAdminSubjectConfigs();
+    populateAdminScoreFilters();
+    populateQbSubjectSelect();
+  }
+
+  function populateQbSubjectSelect() {
+    const sel = document.getElementById("qb-select-subject");
+    if (!sel) return;
+    const allSubs = state.admin.subjects || [];
+
+    if (allSubs.length === 0) {
+      sel.innerHTML = `<option value="">— ยังไม่มีรายวิชา (กด + สร้างรายวิชาใหม่) —</option>`;
+      state.admin.qbSelectedSubject = "";
+      return;
+    }
+
+    const exists = allSubs.some(function (s) { return s.sheetName === state.admin.qbSelectedSubject; });
+    if (!exists) {
+      state.admin.qbSelectedSubject = allSubs[0].sheetName;
+    }
+
+    sel.innerHTML = allSubs.map(function (s) {
+      const hiddenTag = s.visible ? "" : " [ซ่อนอยู่]";
+      return `<option value="${escapeHtml(s.sheetName)}">${escapeHtml(s.sheetName)} (${s.totalQuestionsInBank} ข้อ)${hiddenTag}</option>`;
+    }).join("");
+    sel.value = state.admin.qbSelectedSubject;
+  }
+
+  async function loadAdminQuestionsForSubject(subjectName) {
+    const listEl = document.getElementById("qb-questions-list");
+    const countHeading = document.getElementById("qb-count-heading");
+    if (!subjectName) {
+      countHeading.textContent = "รายการข้อสอบในคลัง (0 ข้อ)";
+      listEl.innerHTML = `
+        <div style="text-align: center; padding: 26px; color: var(--ink-muted); border: 1px dashed var(--border-strong); border-radius: 12px;">
+          กรุณากดปุ่ม <strong>“+ สร้างรายวิชาใหม่”</strong> ด้านบนเพื่อเริ่มสร้างคลังข้อสอบครับ
+        </div>`;
+      return;
+    }
+
+    listEl.innerHTML = `
+      <div style="text-align: center; padding: 24px;">
+        <span class="spinner-inline"></span>
+        <p style="margin: 8px 0 0 0; color: var(--ink-muted);">กำลังโหลดข้อสอบของวิชา ${escapeHtml(subjectName)}...</p>
+      </div>`;
+
+    try {
+      const res = await callApi("adminListQuestions", {
+        sessionToken: state.sessionToken,
+        subject: subjectName
+      });
+      state.admin.qbQuestions = res.questions || [];
+      renderAdminQuestionsList();
+    } catch (err) {
+      const msg = String(err.message || "");
+      if (msg.indexOf("ไม่พบคำสั่ง API: adminListQuestions") !== -1) {
+        listEl.innerHTML = `
+          <div class="setup-alert" style="margin: 0;">
+            <div class="setup-alert-body">
+              <strong>อัปเดตโค้ดหลังบ้านใน Apps Script อีก 1 ครั้งเพื่อเปิดระบบเพิ่มโจทย์และอัปโหลดรูป</strong>
+              <p>
+                กรุณานำโค้ดล่าสุดจากไฟล์ <strong>รหัส_AppsScript_Backend.txt</strong> ใน Google Drive (หรือ <code>backend/Code.gs</code>)
+                ไปวางทับใน <strong>ส่วนขยาย → Apps Script</strong> ของชีตรวมข้อสอบซ่อม แล้วกด
+                <strong>ทำให้ใช้งานได้ → จัดการการทำให้ใช้งานได้ (Manage deployments) → แก้ไข (รูปดินสอ) → เลือกรุ่นใหม่ (New version) → ทำให้ใช้งานได้</strong>
+              </p>
+            </div>
+          </div>`;
+      } else {
+        listEl.innerHTML = `<p style="color: var(--status-danger);">${escapeHtml(msg)}</p>`;
+      }
+    }
+  }
+
+  function renderAdminQuestionsList() {
+    const listEl = document.getElementById("qb-questions-list");
+    const countHeading = document.getElementById("qb-count-heading");
+    const query = (document.getElementById("qb-search-input").value || "").trim().toLowerCase();
+    const all = state.admin.qbQuestions || [];
+    const subName = state.admin.qbSelectedSubject;
+
+    countHeading.textContent = `รายการข้อสอบวิชา “${subName}” (ทั้งหมด ${all.length} ข้อ)`;
+
+    if (all.length === 0) {
+      listEl.innerHTML = `
+        <div style="text-align: center; padding: 32px 18px; background: var(--bg-elevated); border: 1px dashed var(--border-strong); border-radius: 12px;">
+          <p style="margin: 0 0 8px 0; font-weight: 700; color: var(--brand-navy); font-size: 16px;">
+            วิชานี้ยังไม่มีข้อสอบในคลัง
+          </p>
+          <p style="margin: 0 0 14px 0; font-size: 14px; color: var(--ink-secondary);">
+            กดปุ่ม “+ เพิ่มข้อสอบข้อใหม่” เพื่อพิมพ์โจทย์และวางรูปภาพจากหน้าเว็บได้เลยโดยไม่ต้องเปิด Google Sheets!
+          </p>
+          <button type="button" class="btn btn-primary btn-sm" id="btn-empty-add-first">
+            + เพิ่มข้อสอบข้อแรกเลย
+          </button>
+        </div>`;
+      const firstBtn = document.getElementById("btn-empty-add-first");
+      if (firstBtn) {
+        firstBtn.addEventListener("click", function () { openQuestionEditor(null); });
+      }
+      return;
+    }
+
+    const filtered = all.filter(function (q) {
+      if (!query) return true;
+      const hay = `${q.question} ${q.c1} ${q.c2} ${q.c3} ${q.c4} ${q.answerKey}`.toLowerCase();
+      return hay.indexOf(query) !== -1;
+    });
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<p style="text-align: center; padding: 20px; color: var(--ink-muted);">ไม่พบข้อสอบที่ตรงกับคำค้นหา</p>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered.map(function (q) {
+      const qImgHtml = q.qImg
+        ? `<div style="margin: 10px 0;"><img src="${escapeHtml(q.qImg)}" class="img-preview-thumb" data-zoom-src="${escapeHtml(q.qImg)}" alt="รูปโจทย์" onerror="this.style.display='none';" /></div>`
+        : "";
+
+      const choicesArr = [
+        { idx: 1, text: q.c1, img: q.c1Img },
+        { idx: 2, text: q.c2, img: q.c2Img },
+        { idx: 3, text: q.c3, img: q.c3Img },
+        { idx: 4, text: q.c4, img: q.c4Img }
+      ];
+
+      const choicesHtml = choicesArr.map(function (c) {
+        const isCorrect = q.correctChoiceIndex === c.idx;
+        const cImg = c.img
+          ? `<img src="${escapeHtml(c.img)}" class="img-preview-thumb" style="max-height: 100px;" data-zoom-src="${escapeHtml(c.img)}" alt="รูปตัวเลือก" onerror="this.style.display='none';" />`
+          : "";
+        return `
+          <div class="admin-q-choice-pill${isCorrect ? " correct" : ""}">
+            <div>
+              <strong>${c.idx}.</strong> ${c.text ? escapeHtml(c.text) : '<span style="color: var(--ink-muted); font-size: 13px;">(รูปภาพ)</span>'}
+              ${isCorrect ? ' <span class="badge badge-pass" style="margin-left: 6px;">✓ เฉลย</span>' : ""}
+            </div>
+            ${cImg}
+          </div>`;
+      }).join("");
+
+      const unmatchedWarning = (q.correctChoiceIndex === 0)
+        ? `<div style="margin-top: 8px; font-size: 13px; color: var(--status-danger); font-weight: 600;">⚠️ ช่องเฉลยในชีต (“${escapeHtml(q.answerKey)}”) ยังไม่ตรงกับตัวเลือกใด กรุณากดแก้ไขเพื่อระบุข้อเฉลย</div>`
+        : "";
+
+      return `
+        <article class="admin-q-item" id="adm-q-row-${q.sheetRow}">
+          <div class="admin-q-item-head">
+            <span class="question-number-tag" style="margin: 0;">ข้อที่ ${q.seqNo} (แถวชีต #${q.sheetRow})</span>
+            <div style="display: flex; gap: 6px;">
+              <button type="button" class="btn btn-secondary btn-sm adm-btn-edit-q" data-sheet-row="${q.sheetRow}">
+                ✏️ แก้ไข
+              </button>
+              <button type="button" class="btn btn-danger-outline btn-sm adm-btn-del-q" data-sheet-row="${q.sheetRow}" data-seq="${q.seqNo}">
+                🗑️ ลบ
+              </button>
+            </div>
+          </div>
+          <div style="font-family: var(--font-exam); font-size: 16.5px; font-weight: 600; white-space: pre-line;">${q.question ? escapeHtml(q.question) : '<span style="color: var(--ink-muted);">(โจทย์แบบรูปภาพ)</span>'}</div>
+          ${qImgHtml}
+          <div class="admin-q-choices">
+            ${choicesHtml}
+          </div>
+          ${unmatchedWarning}
+        </article>`;
+    }).join("");
+
+    listEl.querySelectorAll("[data-zoom-src]").forEach(function (img) {
+      img.addEventListener("click", function () {
+        openLightbox(img.getAttribute("data-zoom-src"));
+      });
+    });
+
+    listEl.querySelectorAll(".adm-btn-edit-q").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        const rowNum = parseInt(btn.getAttribute("data-sheet-row"), 10);
+        const found = state.admin.qbQuestions.find(function (item) { return item.sheetRow === rowNum; });
+        if (found) openQuestionEditor(found);
+      });
+    });
+
+    listEl.querySelectorAll(".adm-btn-del-q").forEach(function (btn) {
+      btn.addEventListener("click", function () {
+        const rowNum = parseInt(btn.getAttribute("data-sheet-row"), 10);
+        const seq = btn.getAttribute("data-seq");
+        handleDeleteQuestion(rowNum, seq, btn);
+      });
+    });
+
+    renderMathInNode(listEl);
+  }
+
+  /* ---------- Create / Rename / Delete Subject from Web ---------- */
+
+  function openCreateSubjectModal() {
+    document.getElementById("new-sub-name").value = "";
+    document.getElementById("new-sub-qcount").value = "10";
+    document.getElementById("new-sub-pass").value = "9";
+    document.getElementById("new-sub-visible").checked = true;
+    document.getElementById("modal-create-subject").classList.remove("hidden");
+    document.getElementById("new-sub-name").focus();
+  }
+
+  function closeCreateSubjectModal() {
+    document.getElementById("modal-create-subject").classList.add("hidden");
+  }
+
+  async function handleCreateSubjectSubmit(ev) {
+    ev.preventDefault();
+    const sheetName = document.getElementById("new-sub-name").value.trim();
+    const qCount = parseInt(document.getElementById("new-sub-qcount").value, 10) || 10;
+    const passScore = parseFloat(document.getElementById("new-sub-pass").value) || 9;
+    const visible = document.getElementById("new-sub-visible").checked;
+
+    if (!sheetName) return;
+
+    const btn = document.getElementById("btn-submit-create-subject");
+    btn.disabled = true;
+    const orig = btn.textContent;
+    btn.textContent = "กำลังสร้างวิชา...";
+
+    try {
+      const res = await callApi("adminCreateSubject", {
+        sessionToken: state.sessionToken,
+        sheetName: sheetName,
+        questionCount: qCount,
+        passingScore: passScore,
+        visible: visible
+      });
+
+      closeCreateSubjectModal();
+      state.admin.qbSelectedSubject = res.createdSubject || sheetName;
+      syncAdminSubjectsToPublicState(res.subjects);
+      state.admin.qbQuestions = [];
+      renderAdminQuestionsList();
+      openQuestionEditor(null);
+      showToast(res.message, "success");
+    } catch (err) {
+      showToast(err.message, "danger");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  }
+
+  async function handleRenameCurrentSubject() {
+    const oldName = state.admin.qbSelectedSubject;
+    if (!oldName) return;
+    const input = window.prompt(`ตั้งชื่อใหม่สำหรับรายวิชา "${oldName}":`, oldName);
+    if (input === null) return;
+    const newName = input.trim();
+    if (!newName || newName === oldName) return;
+
+    try {
+      const res = await callApi("adminRenameSubject", {
+        sessionToken: state.sessionToken,
+        oldSheetName: oldName,
+        newSheetName: newName
+      });
+      state.admin.qbSelectedSubject = res.renamedSubject || newName;
+      if (state.selectedSubjectName === oldName) {
+        state.selectedSubjectName = state.admin.qbSelectedSubject;
+      }
+      syncAdminSubjectsToPublicState(res.subjects);
+      renderAdminQuestionsList();
+      showToast(res.message, "success");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
+  async function handleDeleteCurrentSubject() {
+    const subName = state.admin.qbSelectedSubject;
+    if (!subName) return;
+    const qLen = (state.admin.qbQuestions || []).length;
+    const ok = window.confirm(
+      `ยืนยันการลบรายวิชา "${subName}" (มีข้อสอบ ${qLen} ข้อ) ออกจากระบบอย่างถาวรใช่ไหม?\n(คะแนนเดิมของนักเรียนในชีตคะแนนนักเรียนจะยังคงถูกเก็บไว้อย่างปลอดภัย)`
+    );
+    if (!ok) return;
+
+    try {
+      const res = await callApi("adminDeleteSubject", {
+        sessionToken: state.sessionToken,
+        sheetName: subName
+      });
+      closeQuestionEditor();
+      state.admin.qbSelectedSubject = "";
+      syncAdminSubjectsToPublicState(res.subjects);
+      await loadAdminQuestionsForSubject(state.admin.qbSelectedSubject);
+      showToast(res.message, "success");
+    } catch (err) {
+      showToast(err.message, "danger");
+    }
+  }
+
+  /* ---------- Question Editor Form, Image Upload & Live Preview ---------- */
+
+  const UPLOAD_SLOTS = ["q", "c1", "c2", "c3", "c4"];
+
+  function setSlotImageUrl(slot, url) {
+    const clean = normalizeClientImageUrl(url);
+    const input = document.getElementById("qe-img-" + slot);
+    const previewWrap = document.getElementById("qe-img-preview-wrap-" + slot);
+    const previewImg = document.getElementById("qe-img-preview-" + slot);
+    const clearBtn = document.querySelector(`.qe-clear-img-btn[data-slot="${slot}"]`);
+
+    if (input) input.value = clean;
+    if (clean) {
+      previewImg.src = clean;
+      previewWrap.classList.remove("hidden");
+      if (clearBtn) clearBtn.classList.remove("hidden");
+    } else {
+      previewImg.src = "";
+      previewWrap.classList.add("hidden");
+      if (clearBtn) clearBtn.classList.add("hidden");
+    }
+    updateQuestionEditorLivePreview();
+  }
+
+  function updateCorrectChoiceCardHighlight() {
+    const checked = document.querySelector('input[name="qe_correct_choice"]:checked');
+    const selectedVal = checked ? parseInt(checked.value, 10) : 0;
+    for (let i = 1; i <= 4; i++) {
+      const card = document.getElementById("qe-choice-card-" + i);
+      if (card) {
+        card.classList.toggle("is-correct-choice", i === selectedVal);
+      }
+    }
+  }
+
+  function openQuestionEditor(questionObj) {
+    if (!state.admin.qbSelectedSubject) {
+      showToast("กรุณาสร้างหรือเลือกรายวิชาก่อนเพิ่มข้อสอบครับ", "warn");
+      return;
+    }
+
+    const panel = document.getElementById("q-editor-panel");
+    const heading = document.getElementById("q-editor-heading");
+    const saveNextBtn = document.getElementById("btn-qe-save-and-next");
+
+    document.querySelectorAll('input[name="qe_correct_choice"]').forEach(function (r) {
+      r.checked = false;
+    });
+
+    if (questionObj) {
+      state.admin.editingSheetRow = questionObj.sheetRow;
+      heading.textContent = `✏️ แก้ไขข้อสอบข้อที่ ${questionObj.seqNo} (วิชา ${state.admin.qbSelectedSubject})`;
+      saveNextBtn.classList.add("hidden");
+
+      document.getElementById("qe-question-text").value = questionObj.question || "";
+      document.getElementById("qe-c1-text").value = questionObj.c1 || "";
+      document.getElementById("qe-c2-text").value = questionObj.c2 || "";
+      document.getElementById("qe-c3-text").value = questionObj.c3 || "";
+      document.getElementById("qe-c4-text").value = questionObj.c4 || "";
+
+      setSlotImageUrl("q", questionObj.qImg || "");
+      setSlotImageUrl("c1", questionObj.c1Img || "");
+      setSlotImageUrl("c2", questionObj.c2Img || "");
+      setSlotImageUrl("c3", questionObj.c3Img || "");
+      setSlotImageUrl("c4", questionObj.c4Img || "");
+
+      if (questionObj.correctChoiceIndex >= 1 && questionObj.correctChoiceIndex <= 4) {
+        const targetRadio = document.querySelector(`input[name="qe_correct_choice"][value="${questionObj.correctChoiceIndex}"]`);
+        if (targetRadio) targetRadio.checked = true;
+      }
+    } else {
+      state.admin.editingSheetRow = null;
+      const nextNo = (state.admin.qbQuestions || []).length + 1;
+      heading.textContent = `➕ เพิ่มข้อสอบข้อใหม่ — ข้อที่ ${nextNo} (วิชา ${state.admin.qbSelectedSubject})`;
+      saveNextBtn.classList.remove("hidden");
+
+      document.getElementById("qe-question-text").value = "";
+      document.getElementById("qe-c1-text").value = "";
+      document.getElementById("qe-c2-text").value = "";
+      document.getElementById("qe-c3-text").value = "";
+      document.getElementById("qe-c4-text").value = "";
+
+      UPLOAD_SLOTS.forEach(function (s) { setSlotImageUrl(s, ""); });
+    }
+
+    updateCorrectChoiceCardHighlight();
+    updateQuestionEditorLivePreview();
+    panel.classList.remove("hidden");
+    panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    setTimeout(function () {
+      document.getElementById("qe-question-text").focus();
+    }, 150);
+  }
+
+  function closeQuestionEditor() {
+    state.admin.editingSheetRow = null;
+    document.getElementById("q-editor-panel").classList.add("hidden");
+  }
+
+  function updateQuestionEditorLivePreview() {
+    const previewEl = document.getElementById("qe-live-preview-content");
+    if (!previewEl) return;
+
+    const qText = document.getElementById("qe-question-text").value.trim();
+    const qImg = normalizeClientImageUrl(document.getElementById("qe-img-q").value);
+    const checked = document.querySelector('input[name="qe_correct_choice"]:checked');
+    const correctIdx = checked ? parseInt(checked.value, 10) : 0;
+
+    const choices = [1, 2, 3, 4].map(function (idx) {
+      return {
+        idx: idx,
+        text: document.getElementById(`qe-c${idx}-text`).value.trim(),
+        img: normalizeClientImageUrl(document.getElementById(`qe-img-c${idx}`).value)
+      };
+    });
+
+    const qImgHtml = qImg
+      ? `<div class="q-image-wrap">${buildSafeImageHtml(qImg, "q-img", false)}</div>`
+      : "";
+
+    const choicesHtml = choices.map(function (c) {
+      const isCorrect = c.idx === correctIdx;
+      const cImgHtml = buildSafeImageHtml(c.img, "choice-img", false);
+      const placeholder = (!c.text && !c.img)
+        ? `<span style="color: var(--ink-muted); font-size: 14px;">(ตัวเลือกที่ ${c.idx})</span>`
+        : "";
+      const textHtml = c.text ? `<span>${escapeHtml(c.text)}</span>` : placeholder;
+      const keyTag = isCorrect ? `<span class="badge badge-pass" style="width: fit-content;">✓ ข้อนี้ตั้งเป็นเฉลย</span>` : "";
+
+      return `
+        <div class="choice-option${isCorrect ? " is-checked" : ""}" style="cursor: default;">
+          <input type="radio" disabled ${isCorrect ? "checked" : ""} />
+          <div class="choice-body">
+            ${textHtml}
+            ${cImgHtml}
+            ${keyTag}
+          </div>
+        </div>`;
+    }).join("");
+
+    previewEl.innerHTML = `
+      <p class="question-stem">${qText ? escapeHtml(qText) : '<span style="color: var(--ink-muted); font-weight: 400;">(พิมพ์โจทย์หรือแนบรูปด้านบนเพื่อดูตัวอย่าง...)</span>'}</p>
+      ${qImgHtml}
+      <div class="choices-stack">
+        ${choicesHtml}
+      </div>`;
+
+    renderMathInNode(previewEl);
+  }
+
+  /**
+   * ย่อขนาดรูปภาพอัตโนมัติฝั่งเบราว์เซอร์ (ไม่เกิน 1600px) เพื่อให้วางรูปแคปหน้าจอ Retina ได้คมชัดและอัปโหลดเสร็จใน 1-2 วินาที
+   */
+  function prepareImageForUpload(file) {
+    return new Promise(function (resolve, reject) {
+      const reader = new FileReader();
+      reader.onerror = function () { reject(new Error("ไม่สามารถอ่านไฟล์รูปภาพได้")); };
+      reader.onload = function () {
+        const dataUrl = String(reader.result || "");
+        const img = new Image();
+        img.onerror = function () { reject(new Error("ไฟล์ที่เลือกไม่ใช่รูปภาพที่รองรับ")); };
+        img.onload = function () {
+          const maxDim = 1600;
+          const w = img.naturalWidth || img.width;
+          const h = img.naturalHeight || img.height;
+
+          // หากรูปขนาดพอดีและไฟล์เล็กกว่า 850 KB ส่งต้นฉบับได้เลย
+          if (w <= maxDim && h <= maxDim && file.size <= 850 * 1024) {
+            resolve({
+              base64Data: dataUrl,
+              mimeType: file.type || "image/png",
+              fileName: file.name || "exam_image.png"
+            });
+            return;
+          }
+
+          let targetW = w;
+          let targetH = h;
+          if (w > h && w > maxDim) {
+            targetW = maxDim;
+            targetH = Math.round((h * maxDim) / w);
+          } else if (h >= w && h > maxDim) {
+            targetH = maxDim;
+            targetW = Math.round((w * maxDim) / h);
+          }
+
+          const canvas = document.createElement("canvas");
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext("2d");
+          ctx.imageSmoothingEnabled = true;
+          ctx.imageSmoothingQuality = "high";
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+
+          // ลองเป็น PNG ก่อนเพื่อให้เส้นกราฟ/สมการคมกริบ หากใหญ่เกิน 1.1 MB ค่อยบีบเป็น JPEG คุณภาพสูง
+          let outMime = "image/png";
+          let outExt = ".png";
+          let outDataUrl = canvas.toDataURL("image/png");
+          if (outDataUrl.length > 1500000) {
+            ctx.fillStyle = "#ffffff";
+            ctx.globalCompositeOperation = "destination-over";
+            ctx.fillRect(0, 0, targetW, targetH);
+            outMime = "image/jpeg";
+            outExt = ".jpg";
+            outDataUrl = canvas.toDataURL("image/jpeg", 0.9);
+          }
+
+          const baseName = (file.name || "exam_image").replace(/\.[^.]+$/, "");
+          resolve({
+            base64Data: outDataUrl,
+            mimeType: outMime,
+            fileName: baseName + outExt
+          });
+        };
+        img.src = dataUrl;
+      };
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function uploadExamImageFile(file, slot) {
+    if (!file) return;
+    if (!file.type || !file.type.startsWith("image/")) {
+      showToast("กรุณาเลือกไฟล์รูปภาพเท่านั้นครับ (PNG, JPG, WebP, GIF)", "warn");
+      return;
+    }
+
+    const statusEl = document.getElementById("qe-img-status-" + slot);
+    state.admin.uploadingSlots[slot] = true;
+    if (statusEl) {
+      statusEl.textContent = "⏳ กำลังอัปโหลดรูปภาพเข้า Google Drive...";
+      statusEl.classList.remove("hidden");
+    }
+
+    try {
+      const prepared = await prepareImageForUpload(file);
+      const res = await callApi("adminUploadImage", {
+        sessionToken: state.sessionToken,
+        subject: state.admin.qbSelectedSubject || "EXAM",
+        fileName: prepared.fileName,
+        mimeType: prepared.mimeType,
+        base64Data: prepared.base64Data
+      });
+
+      setSlotImageUrl(slot, res.imageUrl);
+      if (statusEl) {
+        statusEl.textContent = "✅ อัปโหลดรูปสำเร็จ!";
+        setTimeout(function () { statusEl.classList.add("hidden"); }, 2500);
+      }
+      showToast("อัปโหลดและแนบรูปภาพเรียบร้อยแล้ว!", "success");
+    } catch (err) {
+      if (statusEl) statusEl.classList.add("hidden");
+      showToast("อัปโหลดรูปไม่สำเร็จ: " + err.message, "danger", 6000);
+    } finally {
+      state.admin.uploadingSlots[slot] = false;
+    }
+  }
+
+  function isAnyImageStillUploading() {
+    return Object.keys(state.admin.uploadingSlots).some(function (k) {
+      return Boolean(state.admin.uploadingSlots[k]);
+    });
+  }
+
+  async function submitQuestionEditor(keepOpenForNext) {
+    if (isAnyImageStillUploading()) {
+      showToast("กรุณารอให้อัปโหลดรูปภาพเสร็จสักครู่ครับ...", "warn");
+      return;
+    }
+
+    const subject = state.admin.qbSelectedSubject;
+    if (!subject) {
+      showToast("กรุณาเลือกรายวิชาก่อนบันทึก", "warn");
+      return;
+    }
+
+    const checked = document.querySelector('input[name="qe_correct_choice"]:checked');
+    const correctChoiceIndex = checked ? parseInt(checked.value, 10) : 0;
+
+    const questionData = {
+      question: document.getElementById("qe-question-text").value.trim(),
+      qImg: normalizeClientImageUrl(document.getElementById("qe-img-q").value),
+      c1: document.getElementById("qe-c1-text").value.trim(),
+      c1Img: normalizeClientImageUrl(document.getElementById("qe-img-c1").value),
+      c2: document.getElementById("qe-c2-text").value.trim(),
+      c2Img: normalizeClientImageUrl(document.getElementById("qe-img-c2").value),
+      c3: document.getElementById("qe-c3-text").value.trim(),
+      c3Img: normalizeClientImageUrl(document.getElementById("qe-img-c3").value),
+      c4: document.getElementById("qe-c4-text").value.trim(),
+      c4Img: normalizeClientImageUrl(document.getElementById("qe-img-c4").value),
+      correctChoiceIndex: correctChoiceIndex
+    };
+
+    if (!questionData.question && !questionData.qImg) {
+      showToast("กรุณาพิมพ์โจทย์ หรือแนบรูปโจทย์อย่างน้อย 1 อย่างครับ", "warn");
+      document.getElementById("qe-question-text").focus();
+      return;
+    }
+    for (let i = 1; i <= 4; i++) {
+      if (!questionData["c" + i] && !questionData["c" + i + "Img"]) {
+        showToast(`กรุณาใส่ข้อความหรือแนบรูปใน “ตัวเลือกที่ ${i}” ให้ครบครับ`, "warn");
+        document.getElementById(`qe-c${i}-text`).focus();
+        return;
+      }
+    }
+    if (!(correctChoiceIndex >= 1 && correctChoiceIndex <= 4)) {
+      showToast("กรุณาติ๊กเลือกข้อที่เป็น “เป็นเฉลยที่ถูกต้อง” 1 ข้อก่อนบันทึกครับ", "warn");
+      return;
+    }
+
+    const saveBtn = document.getElementById("btn-qe-save");
+    const nextBtn = document.getElementById("btn-qe-save-and-next");
+    saveBtn.disabled = true;
+    nextBtn.disabled = true;
+    const origSaveText = saveBtn.textContent;
+    saveBtn.textContent = "กำลังบันทึกลงชีต...";
+
+    try {
+      const res = await callApi("adminSaveQuestion", {
+        sessionToken: state.sessionToken,
+        subject: subject,
+        sheetRow: state.admin.editingSheetRow,
+        questionData: questionData
+      });
+
+      state.admin.qbQuestions = res.questions || [];
+      if (res.subjects) {
+        syncAdminSubjectsToPublicState(res.subjects);
+      }
+      renderAdminQuestionsList();
+      showToast(res.message, "success");
+
+      if (keepOpenForNext) {
+        openQuestionEditor(null);
+      } else {
+        closeQuestionEditor();
+        if (res.savedSheetRow) {
+          const rowCard = document.getElementById("adm-q-row-" + res.savedSheetRow);
+          if (rowCard) rowCard.scrollIntoView({ behavior: "smooth", block: "center" });
+        }
+      }
+    } catch (err) {
+      showToast(err.message, "danger", 5500);
+    } finally {
+      saveBtn.disabled = false;
+      nextBtn.disabled = false;
+      saveBtn.textContent = origSaveText;
+    }
+  }
+
+  async function handleDeleteQuestion(sheetRow, seqNo, btn) {
+    if (!window.confirm(`ยืนยันการลบข้อสอบข้อที่ ${seqNo} ออกจากคลังใช่ไหม?`)) {
+      return;
+    }
+    if (btn) btn.disabled = true;
+
+    try {
+      const res = await callApi("adminDeleteQuestion", {
+        sessionToken: state.sessionToken,
+        subject: state.admin.qbSelectedSubject,
+        sheetRow: sheetRow
+      });
+
+      if (state.admin.editingSheetRow === sheetRow) {
+        closeQuestionEditor();
+      }
+      state.admin.qbQuestions = res.questions || [];
+      if (res.subjects) {
+        syncAdminSubjectsToPublicState(res.subjects);
+      }
+      renderAdminQuestionsList();
+      showToast(res.message, "success");
+    } catch (err) {
+      showToast(err.message, "danger");
+      if (btn) btn.disabled = false;
+    }
+  }
+
+  function insertLatexSnippetAtCursor(snippet) {
+    const target = state.admin.lastFocusedMathInput || document.getElementById("qe-question-text");
+    if (!target) return;
+    const start = typeof target.selectionStart === "number" ? target.selectionStart : target.value.length;
+    const end = typeof target.selectionEnd === "number" ? target.selectionEnd : target.value.length;
+    const before = target.value.substring(0, start);
+    const after = target.value.substring(end);
+    target.value = before + snippet + after;
+    target.focus();
+    const newPos = start + snippet.length;
+    try {
+      target.setSelectionRange(newPos, newPos);
+    } catch (_) {}
+    updateQuestionEditorLivePreview();
+  }
+
+  /* ==========================================================================
      9. Setup Modal (Connect GAS Web App URL)
      ========================================================================== */
 
@@ -1954,6 +2688,11 @@
     document.getElementById("tab-btn-score").addEventListener("click", function () { switchTab("score"); });
     document.getElementById("tab-btn-admin").addEventListener("click", function () { switchTab("admin"); });
 
+    // Admin Sub-Tabs
+    document.getElementById("adm-subtab-questions").addEventListener("click", function () { switchAdminSubTab("questions"); });
+    document.getElementById("adm-subtab-settings").addEventListener("click", function () { switchAdminSubTab("settings"); });
+    document.getElementById("adm-subtab-scores").addEventListener("click", function () { switchAdminSubTab("scores"); });
+
     // Refresh subjects
     document.getElementById("btn-refresh-subjects").addEventListener("click", function () {
       loadInitialData(true);
@@ -2017,7 +2756,7 @@
     document.getElementById("form-save-setup").addEventListener("submit", handleSaveSetupSubmit);
     document.getElementById("btn-clear-setup").addEventListener("click", handleClearSetup);
 
-    // Admin actions
+    // Admin Settings & Scores actions
     document.getElementById("btn-admin-sync").addEventListener("click", function () {
       loadAdminDashboard(true);
     });
@@ -2034,6 +2773,137 @@
     document.getElementById("btn-admin-export-csv").addEventListener("click", handleExportAdminCsv);
     document.getElementById("btn-admin-save-pin").addEventListener("click", handleAdminSavePin);
 
+    // Admin Web Question Bank & Subject CRUD actions
+    document.getElementById("btn-qb-open-new-subject").addEventListener("click", openCreateSubjectModal);
+    document.getElementById("btn-close-create-subject").addEventListener("click", closeCreateSubjectModal);
+    document.getElementById("btn-cancel-create-subject").addEventListener("click", closeCreateSubjectModal);
+    document.getElementById("form-create-subject").addEventListener("submit", handleCreateSubjectSubmit);
+
+    document.getElementById("qb-select-subject").addEventListener("change", function (ev) {
+      state.admin.qbSelectedSubject = ev.target.value;
+      closeQuestionEditor();
+      loadAdminQuestionsForSubject(state.admin.qbSelectedSubject);
+    });
+    document.getElementById("btn-qb-rename-subject").addEventListener("click", handleRenameCurrentSubject);
+    document.getElementById("btn-qb-delete-subject").addEventListener("click", handleDeleteCurrentSubject);
+    document.getElementById("btn-qb-reload-list").addEventListener("click", function () {
+      loadAdminQuestionsForSubject(state.admin.qbSelectedSubject);
+    });
+    document.getElementById("btn-qb-new-question").addEventListener("click", function () {
+      openQuestionEditor(null);
+    });
+    document.getElementById("qb-search-input").addEventListener("input", renderAdminQuestionsList);
+
+    // Question Editor Form & Live Preview
+    document.getElementById("btn-q-editor-close").addEventListener("click", closeQuestionEditor);
+    document.getElementById("btn-qe-cancel").addEventListener("click", closeQuestionEditor);
+    document.getElementById("form-question-editor").addEventListener("submit", function (ev) {
+      ev.preventDefault();
+      submitQuestionEditor(false);
+    });
+    document.getElementById("btn-qe-save-and-next").addEventListener("click", function () {
+      submitQuestionEditor(true);
+    });
+
+    ["qe-question-text", "qe-c1-text", "qe-c2-text", "qe-c3-text", "qe-c4-text"].forEach(function (id) {
+      const el = document.getElementById(id);
+      el.addEventListener("focus", function () { state.admin.lastFocusedMathInput = el; });
+      el.addEventListener("input", updateQuestionEditorLivePreview);
+    });
+
+    document.querySelectorAll("[data-insert-latex]").forEach(function (chip) {
+      chip.addEventListener("click", function () {
+        insertLatexSnippetAtCursor(chip.getAttribute("data-insert-latex"));
+      });
+    });
+
+    document.querySelectorAll('input[name="qe_correct_choice"]').forEach(function (radio) {
+      radio.addEventListener("change", function () {
+        updateCorrectChoiceCardHighlight();
+        updateQuestionEditorLivePreview();
+      });
+    });
+
+    // Image Upload: File Picker, URL Input, Clear Button, Drag & Drop, and Cmd+V / Ctrl+V Clipboard Paste
+    document.querySelectorAll(".qe-file-input").forEach(function (fileInput) {
+      fileInput.addEventListener("change", function () {
+        const slot = fileInput.getAttribute("data-slot");
+        if (fileInput.files && fileInput.files[0]) {
+          uploadExamImageFile(fileInput.files[0], slot);
+          fileInput.value = "";
+        }
+      });
+    });
+
+    document.querySelectorAll(".qe-img-url-input").forEach(function (urlInput) {
+      urlInput.addEventListener("input", function () {
+        const slot = urlInput.getAttribute("data-slot");
+        setSlotImageUrl(slot, urlInput.value);
+      });
+    });
+
+    document.querySelectorAll(".qe-clear-img-btn").forEach(function (clearBtn) {
+      clearBtn.addEventListener("click", function () {
+        const slot = clearBtn.getAttribute("data-slot");
+        setSlotImageUrl(slot, "");
+      });
+    });
+
+    document.querySelectorAll(".img-upload-zone").forEach(function (zone) {
+      const slot = zone.getAttribute("data-upload-slot");
+      zone.addEventListener("dragover", function (ev) {
+        ev.preventDefault();
+        zone.classList.add("drag-over");
+      });
+      zone.addEventListener("dragleave", function () {
+        zone.classList.remove("drag-over");
+      });
+      zone.addEventListener("drop", function (ev) {
+        ev.preventDefault();
+        zone.classList.remove("drag-over");
+        const dt = ev.dataTransfer;
+        if (dt && dt.files && dt.files[0]) {
+          uploadExamImageFile(dt.files[0], slot);
+        }
+      });
+    });
+
+    UPLOAD_SLOTS.forEach(function (slot) {
+      const thumb = document.getElementById("qe-img-preview-" + slot);
+      if (thumb) {
+        thumb.addEventListener("click", function () {
+          if (thumb.src) openLightbox(thumb.src);
+        });
+      }
+    });
+
+    // รองรับกด Cmd+V / Ctrl+V วางรูปภาพที่แคปหน้าจอลงในช่องโจทย์หรือช่องตัวเลือกได้ทันที!
+    document.getElementById("q-editor-panel").addEventListener("paste", function (ev) {
+      const items = (ev.clipboardData && ev.clipboardData.items) ? ev.clipboardData.items : [];
+      let imageFile = null;
+      for (let i = 0; i < items.length; i++) {
+        if (items[i].type && items[i].type.indexOf("image/") === 0) {
+          imageFile = items[i].getAsFile();
+          break;
+        }
+      }
+      if (!imageFile) return;
+
+      ev.preventDefault();
+      let targetSlot = "q";
+      const activeEl = ev.target || document.activeElement;
+      if (activeEl && typeof activeEl.closest === "function") {
+        const directZone = activeEl.closest("[data-upload-slot]");
+        const choiceCard = activeEl.closest("[data-choice-slot]");
+        if (directZone) {
+          targetSlot = directZone.getAttribute("data-upload-slot");
+        } else if (choiceCard) {
+          targetSlot = "c" + choiceCard.getAttribute("data-choice-slot");
+        }
+      }
+      uploadExamImageFile(imageFile, targetSlot);
+    });
+
     // Lightbox & Escape key
     document.getElementById("lightbox-overlay").addEventListener("click", closeLightbox);
     document.addEventListener("keydown", function (ev) {
@@ -2042,6 +2912,7 @@
         closeLoginModal();
         closeProfileModal();
         closeSetupModal();
+        closeCreateSubjectModal();
       }
     });
   }

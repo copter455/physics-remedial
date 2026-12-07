@@ -1,15 +1,14 @@
 /**
  * ============================================================================
- * ระบบแบบทดสอบออนไลน์สุ่มข้อสอบและตรวจคะแนนสอบซ่อมวิชาฟิสิกส์ (Multi-Subject Edition)
+ * ระบบแบบทดสอบออนไลน์สุ่มข้อสอบและตรวจคะแนนสอบซ่อมวิชาฟิสิกส์ (Multi-Subject + Web Editor Edition)
  * Google Apps Script Backend API (CORS-safe JSON API สำหรับ GitHub Pages / Safari)
  *
- * โครงสร้างชีตในไฟล์ Google Sheets "รวมข้อสอบซ่อม":
- *  - ชีตรายวิชา (เช่น SHM, คลื่นกล, ไฟฟ้า ฯลฯ): คอลัมน์ A–K เหมือนรูปแบบเดิม 100%
- *      A: โจทย์ | B: ลิงก์รูปภาพของโจทย์ | C..J: ตัวเลือก 1–4 และลิงก์รูป | K: เฉลย
- *      (เพิ่มแท็บใหม่ / แก้โจทย์ / เปลี่ยนชื่อแท็บ ระบบจะซิงก์ให้อัตโนมัติ)
- *  - คะแนนนักเรียน: เก็บประวัติการส่งสอบทุกวิชา (ใช้ .getDisplayValues() ป้องกันห้อง 5/7 เพี้ยนเป็นวันที่)
- *  - _ตั้งค่าวิชา: เก็บเวลา Deadline, สถานะเปิด/ซ่อน, จำนวนข้อสุ่ม, เกณฑ์ผ่าน (แก้ไขผ่านหน้าเว็บ Admin ได้เลย)
- *  - _ข้อมูลผู้ใช้: จดจำข้อมูลนักเรียนที่ Login ด้วย Gmail
+ * ฟีเจอร์หลังบ้านครบวงจร:
+ *  - จัดการหลายรายวิชาในไฟล์ Google Sheets เดียว ("รวมข้อสอบซ่อม")
+ *  - เพิ่ม / แก้ไข / ลบ รายวิชา และข้อสอบผ่านหน้าเว็บ Admin ได้โดยตรง (ไม่ต้องเปิดชีต)
+ *  - อัปโหลดรูปโจทย์และรูปตัวเลือกจากหน้าเว็บ (รวมถึงกดวางรูปจาก Clipboard) เข้า Google Drive อัตโนมัติ
+ *  - ตั้งเวลาปิดระบบ (Deadline), เปิด/ซ่อนวิชา, จำนวนข้อสุ่ม, เกณฑ์คะแนนผ่าน จากหน้าเว็บ Admin
+ *  - ระบบ Login ด้วย Gmail จดจำข้อมูลนักเรียน + โหมดไม่ Login + ตรวจคะแนนฝั่ง Server 100%
  * ============================================================================
  */
 
@@ -17,7 +16,11 @@ const CONFIG = {
   // ผูกกับไฟล์ Google Sheets "รวมข้อสอบซ่อม" โดยตรง
   SPREADSHEET_ID: '1V_p8D07pA_L3axNhZJkZMmWe6XTla2oJsbk8vJnlzws',
 
-  // อีเมลครูผู้ดูแลระบบ (มีสิทธิ์เข้าหน้า Admin ตั้งค่า Deadline และดู/Export คะแนน)
+  // โฟลเดอร์หลักใน Google Drive ("web app งานซ่อม ใหม่") สำหรับสร้างโฟลเดอร์ย่อยเก็บรูปโจทย์อัตโนมัติ
+  DRIVE_PROJECT_FOLDER_ID: '1upFdan8BHvsPiOaroUtdor6OEl_t0wsY',
+  EXAM_IMAGES_FOLDER_NAME: 'รูปภาพข้อสอบ (อัปโหลดจากเว็บ)',
+
+  // อีเมลครูผู้ดูแลระบบ (มีสิทธิ์เข้าหน้า Admin จัดการโจทย์ ตั้งค่า Deadline และดู/Export คะแนน)
   ADMIN_EMAILS: [
     'chawanon4555@gmail.com'
   ],
@@ -26,10 +29,10 @@ const CONFIG = {
   GOOGLE_CLIENT_ID: '',
 
   // อนุญาตให้นักเรียนเข้าสู่ระบบด้วยอีเมล Gmail ได้ทันทีแม้ยังไม่ตั้งค่า GOOGLE_CLIENT_ID
-  // (หมายเหตุ: สำหรับอีเมล Admin จะบังคับยืนยันตัวตนด้วย Google ID Token, รหัส OTP ทาง Gmail หรือรหัส PIN ครูเสมอ)
+  // (สำหรับอีเมล Admin จะบังคับยืนยันตัวตนด้วย Google ID Token, รหัส OTP ทาง Gmail หรือรหัส PIN ครูเสมอ)
   ALLOW_EMAIL_LOGIN_WHEN_NO_CLIENT_ID: true,
 
-  // อายุเซสชันการจดจำบัญชีนักเรียน (30 วัน)
+  // อายุเซสชันการจดจำบัญชี (30 วัน)
   SESSION_TTL_MS: 30 * 24 * 60 * 60 * 1000,
 
   // ค่าเริ่มต้นของรายวิชาใหม่
@@ -41,6 +44,20 @@ const CONFIG = {
   SUBJECT_CONFIG_SHEET_NAME: '_ตั้งค่าวิชา',
   USER_PROFILE_SHEET_NAME: '_ข้อมูลผู้ใช้'
 };
+
+const QUESTION_SHEET_HEADERS = [
+  'โจทย์',
+  'ลิงก์รูปภาพของโจทย์',
+  'ตัวเลือก 1',
+  'ลิงก์รูปภาพตัวเลือก 1',
+  'ตัวเลือก 2',
+  'ลิงก์รูปภาพตัวเลือก 2',
+  'ตัวเลือก 3',
+  'ลิงก์รูปภาพตัวเลือก 3',
+  'ตัวเลือก 4',
+  'ลิงก์รูปภาพตัวเลือก 4',
+  'เฉลย'
+];
 
 /**
  * Health check & Public bootstrap endpoint (GET)
@@ -55,7 +72,7 @@ function doGet(e) {
       const subjects = getSubjectsWithConfig_(ss, false);
       return jsonResponse_({
         ok: true,
-        service: 'Physics Remedial Exam API',
+        service: 'Physics Remedial Exam API v2 (Web Question Editor Enabled)',
         spreadsheetTitle: ss.getName(),
         subjects: subjects,
         requireGoogleClientId: Boolean(getGoogleClientId_()),
@@ -103,12 +120,31 @@ function doPost(e) {
         return jsonResponse_(handleSubmitQuiz_(body));
       case 'getHighestScore':
         return jsonResponse_(handleGetHighestScore_(body));
+
+      // Admin Endpoints: Dashboard, Settings & PIN
       case 'adminGetDashboard':
         return jsonResponse_(handleAdminGetDashboard_(body));
       case 'adminSaveSubjectConfig':
         return jsonResponse_(handleAdminSaveSubjectConfig_(body));
       case 'adminChangePin':
         return jsonResponse_(handleAdminChangePin_(body));
+
+      // Admin Endpoints: Subject Management & Question Editor + Image Upload
+      case 'adminCreateSubject':
+        return jsonResponse_(handleAdminCreateSubject_(body));
+      case 'adminRenameSubject':
+        return jsonResponse_(handleAdminRenameSubject_(body));
+      case 'adminDeleteSubject':
+        return jsonResponse_(handleAdminDeleteSubject_(body));
+      case 'adminListQuestions':
+        return jsonResponse_(handleAdminListQuestions_(body));
+      case 'adminSaveQuestion':
+        return jsonResponse_(handleAdminSaveQuestion_(body));
+      case 'adminDeleteQuestion':
+        return jsonResponse_(handleAdminDeleteQuestion_(body));
+      case 'adminUploadImage':
+        return jsonResponse_(handleAdminUploadImage_(body));
+
       default:
         return jsonResponse_({ ok: false, error: 'ไม่พบคำสั่ง API: ' + action });
     }
@@ -118,6 +154,16 @@ function doPost(e) {
       error: err && err.message ? err.message : String(err)
     });
   }
+}
+
+/**
+ * ฟังก์ชันช่วยกระตุ้นสิทธิ์ DriveApp / MailApp / SpreadsheetApp ใน Apps Script Editor (กด Run ครั้งเดียวหากต้องการตรวจสิทธิ์)
+ */
+function authorizePermissions() {
+  const ss = getSpreadsheet_();
+  DriveApp.getRootFolder().getName();
+  MailApp.getRemainingDailyQuota();
+  Logger.log('เชื่อมต่อสำเร็จ: ' + ss.getName());
 }
 
 function jsonResponse_(obj) {
@@ -130,9 +176,7 @@ function getSpreadsheet_() {
   if (CONFIG.SPREADSHEET_ID) {
     try {
       return SpreadsheetApp.openById(CONFIG.SPREADSHEET_ID);
-    } catch (_) {
-      // fallback ไปยัง ActiveSpreadsheet กรณีรันในไฟล์ชีตอื่น
-    }
+    } catch (_) {}
   }
   return SpreadsheetApp.getActiveSpreadsheet();
 }
@@ -226,7 +270,6 @@ function ensureAdminPinInitialized_(ss) {
     pin = String(Math.floor(100000 + Math.random() * 900000));
     props.setProperty('ADMIN_MASTER_PIN', pin);
   }
-  // บันทึกช่วยจำไว้ที่เซลล์ J1:K2 ในชีต _ตั้งค่าวิชา (เฉพาะครูเจ้าของชีตเท่านั้นที่เปิดอ่านได้)
   try {
     const cfgSheet = ss.getSheetByName(CONFIG.SUBJECT_CONFIG_SHEET_NAME);
     if (cfgSheet) {
@@ -284,7 +327,6 @@ function handleAuthGoogle_(body) {
     throw new Error('กรุณาเข้าสู่ระบบด้วยปุ่ม Sign in with Google');
   }
 
-  // ป้องกันนักเรียนแอบพิมพ์อีเมลครูในโหมดกรอกอีเมล
   if (isAdminEmail_(email) && !verifiedByGoogleOAuth) {
     ensureAdminPinInitialized_(ss);
     return {
@@ -319,7 +361,7 @@ function handleRequestAdminOtp_(body) {
     throw new Error('อีเมลนี้ไม่ใช่บัญชีผู้ดูแลระบบ');
   }
   const otp = String(Math.floor(100000 + Math.random() * 900000));
-  CacheService.getScriptCache().put('ADMIN_OTP_' + email, otp, 600); // อายุ 10 นาที
+  CacheService.getScriptCache().put('ADMIN_OTP_' + email, otp, 600);
 
   MailApp.sendEmail({
     to: email,
@@ -327,7 +369,7 @@ function handleRequestAdminOtp_(body) {
     body:
       'รหัส OTP สำหรับเข้าสู่โหมดผู้ดูแลระบบ (Admin) ของคุณคือ: ' + otp + '\n\n' +
       'รหัสนี้มีอายุใช้งาน 10 นาที\n' +
-      '(หากคุณต้องการเข้าใช้งานครั้งถัดไปแบบรวดเร็ว สามารถดูหรือเปลี่ยนรหัส PIN ถาวรได้ในหน้า Admin หรือที่ชีต _ตั้งค่าวิชา เซลล์ J2)'
+      '(สามารถดูหรือเปลี่ยนรหัส PIN ถาวรได้ในหน้า Admin หรือที่ชีต _ตั้งค่าวิชา เซลล์ J2)'
   });
 
   return {
@@ -380,7 +422,6 @@ function handleVerifyAdminAuth_(body) {
    ============================================================================ */
 
 function ensureSystemSheets_(ss) {
-  // 1) ชีต คะแนนนักเรียน
   let scoreSheet = ss.getSheetByName(CONFIG.SCORE_SHEET_NAME);
   if (!scoreSheet) {
     scoreSheet = ss.insertSheet(CONFIG.SCORE_SHEET_NAME);
@@ -402,7 +443,6 @@ function ensureSystemSheets_(ss) {
     ]);
   }
 
-  // 2) ชีต _ตั้งค่าวิชา
   let cfgSheet = ss.getSheetByName(CONFIG.SUBJECT_CONFIG_SHEET_NAME);
   if (!cfgSheet) {
     cfgSheet = ss.insertSheet(CONFIG.SUBJECT_CONFIG_SHEET_NAME);
@@ -420,7 +460,6 @@ function ensureSystemSheets_(ss) {
     ]);
   }
 
-  // 3) ชีต _ข้อมูลผู้ใช้
   let userSheet = ss.getSheetByName(CONFIG.USER_PROFILE_SHEET_NAME);
   if (!userSheet) {
     userSheet = ss.insertSheet(CONFIG.USER_PROFILE_SHEET_NAME);
@@ -439,9 +478,6 @@ function ensureSystemSheets_(ss) {
   }
 }
 
-/**
- * แปลงลิงก์รูปจาก Google Drive ทุกรูปแบบให้เป็น Direct URL ที่เปิดบน Safari / มือถือได้เสถียร
- */
 function normalizeImageUrl_(val) {
   if (!val) return '';
   const raw = val.toString().trim();
@@ -449,13 +485,11 @@ function normalizeImageUrl_(val) {
     return '';
   }
 
-  // แปลง https://drive.google.com/file/d/<ID>/view... -> https://lh3.googleusercontent.com/d/<ID>
   const fileMatch = raw.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]+)/);
   if (fileMatch && fileMatch[1]) {
     return 'https://lh3.googleusercontent.com/d/' + fileMatch[1];
   }
 
-  // แปลง https://drive.google.com/open?id=<ID> หรือ uc?id=<ID>
   const idParamMatch = raw.match(/drive\.google\.com\/(?:open|uc|thumbnail)\?[^#]*?(?:id=)([a-zA-Z0-9_-]+)/);
   if (idParamMatch && idParamMatch[1]) {
     return 'https://lh3.googleusercontent.com/d/' + idParamMatch[1];
@@ -464,9 +498,6 @@ function normalizeImageUrl_(val) {
   return raw;
 }
 
-/**
- * นับจำนวนข้อสอบที่ใช้งานได้จริงในชีตวิชา (ไม่นับแถวว่างท้ายตาราง)
- */
 function countValidQuestionsInSheet_(sheet) {
   const lastRow = sheet.getLastRow();
   if (lastRow < 2) return 0;
@@ -483,9 +514,6 @@ function countValidQuestionsInSheet_(sheet) {
   return count;
 }
 
-/**
- * แปลงค่าวัน-เวลาจากชีตให้เป็น ISO String และ Timestamp (ms) อย่างปลอดภัย
- */
 function parseDeadlineValue_(rawVal, displayVal) {
   if (rawVal instanceof Date && !isNaN(rawVal.getTime())) {
     return {
@@ -497,7 +525,6 @@ function parseDeadlineValue_(rawVal, displayVal) {
   if (!str) {
     return { deadlineIso: '', deadlineMs: null };
   }
-  // กรณีเป็น ISO หรือวันที่มาตรฐาน เช่น 2026-07-09T23:59 或 2026-07-09T23:59:00+07:00
   let normalized = str;
   if (/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(normalized)) {
     normalized += ':00+07:00';
@@ -518,9 +545,6 @@ function parseDeadlineValue_(rawVal, displayVal) {
   return { deadlineIso: '', deadlineMs: null };
 }
 
-/**
- * อ่านรายชื่อชีตวิชาทั้งหมดใน Google Sheets และซิงก์กับ _ตั้งค่าวิชา อัตโนมัติ
- */
 function getSubjectsWithConfig_(ss, includeHidden) {
   const cfgSheet = ss.getSheetByName(CONFIG.SUBJECT_CONFIG_SHEET_NAME);
   const cfgMap = {};
@@ -621,7 +645,6 @@ function getSubjectsWithConfig_(ss, includeHidden) {
     }
   }
 
-  // บันทึกวิชาที่เพิ่งสร้างแท็บใหม่ลงใน _ตั้งค่าวิชา อัตโนมัติ
   if (newConfigRows.length > 0) {
     try {
       const startRow = cfgSheet.getLastRow() + 1;
@@ -718,14 +741,8 @@ function upsertUserProfile_(ss, email, profile) {
     nowStr
   ];
 
-  let targetRow = 0;
-  if (existing && existing.rowIndex) {
-    targetRow = existing.rowIndex;
-  } else {
-    targetRow = sheet.getLastRow() + 1;
-  }
+  const targetRow = (existing && existing.rowIndex) ? existing.rowIndex : (sheet.getLastRow() + 1);
 
-  // กำหนดคอลัมน์รหัสนักเรียนและห้องเป็น Plain Text เพื่อไม่ให้ 5/7 กลายเป็นวันที่
   sheet.getRange(targetRow, 2).setNumberFormat('@');
   sheet.getRange(targetRow, 5).setNumberFormat('@');
   sheet.getRange(targetRow, 7).setNumberFormat('@');
@@ -837,7 +854,6 @@ function handleGetQuestions_(body) {
   const subjectName = String(body.subject || '').trim();
   const subCfg = getSubjectConfigByName_(ss, subjectName, isAdmin);
 
-  // ตรวจสอบเวลาปิดระบบของวิชานี้ก่อนส่งข้อสอบ
   if (subCfg.deadlineMs && Date.now() > subCfg.deadlineMs) {
     throw new Error('หมดเวลาทำแล้วครับเพ่!!!!');
   }
@@ -852,18 +868,17 @@ function handleGetQuestions_(body) {
     throw new Error('วิชานี้ยังไม่มีข้อสอบในคลังครับ กรุณารออาจารย์เพิ่มโจทย์ก่อนนะ');
   }
 
-  // อ่านข้อมูล 10 คอลัมน์แรก (A–J) เท่านั้น! ห้ามส่งคอลัมน์ K (เฉลย) ไปฝั่ง Client เด็ดขาด
+  // อ่านเฉพาะ 10 คอลัมน์แรก (A–J) ห้ามส่งคอลัมน์ K (เฉลย) ไปฝั่ง Client เด็ดขาด
   const data = sheet.getRange(2, 1, lastRow - 1, 10).getDisplayValues();
   const cleanedData = [];
 
   for (let i = 0; i < data.length; i++) {
     const qText = data[i][0] ? data[i][0].toString().trim() : '';
     const qImg = normalizeImageUrl_(data[i][1]);
-    // ข้ามแถวที่ว่างเปล่า
     if (!qText && !qImg) continue;
 
     cleanedData.push({
-      id: i, // index อ้างอิงแถวจริง (แถวในชีต = i + 2)
+      id: i,
       question: qText,
       qImg: qImg,
       c1: data[i][2] ? data[i][2].toString().trim() : '',
@@ -881,7 +896,6 @@ function handleGetQuestions_(body) {
     throw new Error('วิชานี้ยังไม่มีข้อสอบในคลังครับ กรุณารออาจารย์เพิ่มโจทย์ก่อนนะ');
   }
 
-  // Fisher-Yates Shuffle สุ่มลำดับข้อสอบ
   for (let i = cleanedData.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
     const temp = cleanedData[i];
@@ -903,13 +917,13 @@ function handleGetQuestions_(body) {
 }
 
 /**
- * ตรวจสอบความถูกต้องของคำตอบ 1 ข้อ (รองรับทั้งเฉลยแบบข้อความตรงตัว และเฉลยแบบเลขข้อ/กขคง กรณีตัวเลือกเป็นรูปภาพล้วน)
+ * หาเลขข้อเฉลย (1..4) จากแถวข้อมูล A–K สำหรับทั้งการตรวจคำตอบและการแสดงผลในหน้าแก้ไขโจทย์ของครู
  */
-function isStudentAnswerCorrect_(row, choiceIndex, fallbackAnswerText) {
+function detectCorrectChoiceIndex_(row) {
   const rawKey = row[10] !== undefined && row[10] !== null
     ? row[10].toString().trim().toLowerCase()
     : '';
-  if (!rawKey) return false;
+  if (!rawKey) return 0;
 
   const choiceTexts = [
     row[2] ? row[2].toString().trim().toLowerCase() : '',
@@ -917,43 +931,80 @@ function isStudentAnswerCorrect_(row, choiceIndex, fallbackAnswerText) {
     row[6] ? row[6].toString().trim().toLowerCase() : '',
     row[8] ? row[8].toString().trim().toLowerCase() : ''
   ];
-  const choiceImgs = [
-    normalizeImageUrl_(row[3]).toLowerCase(),
-    normalizeImageUrl_(row[5]).toLowerCase(),
-    normalizeImageUrl_(row[7]).toLowerCase(),
-    normalizeImageUrl_(row[9]).toLowerCase()
-  ];
 
-  const idx = parseInt(choiceIndex, 10); // 1..4
+  // 1) ถ้าระบุเป็น "ตัวเลือก 1..4" หรือ "ตัวเลือกที่ 1..4" โดยที่ไม่มีตัวเลือกใดมีข้อความนั้นจริงๆ
+  const explicitChoiceMap = {
+    'ตัวเลือก 1': 1, 'ตัวเลือกที่ 1': 1,
+    'ตัวเลือก 2': 2, 'ตัวเลือกที่ 2': 2,
+    'ตัวเลือก 3': 3, 'ตัวเลือกที่ 3': 3,
+    'ตัวเลือก 4': 4, 'ตัวเลือกที่ 4': 4
+  };
+  if (explicitChoiceMap[rawKey] && choiceTexts.indexOf(rawKey) === -1) {
+    return explicitChoiceMap[rawKey];
+  }
+
+  // 2) ตรวจข้อความตรงกับตัวเลือก (มาตรฐานเดิม)
+  const matchedIndices = [];
+  for (let i = 0; i < 4; i++) {
+    if (choiceTexts[i] !== '' && choiceTexts[i] === rawKey) {
+      matchedIndices.push(i + 1);
+    }
+  }
+  if (matchedIndices.length === 1) {
+    return matchedIndices[0];
+  }
+
+  // 3) ตรวจจาก URL รูปภาพของตัวเลือก
+  const normalizedKeyImg = normalizeImageUrl_(row[10]).toLowerCase();
+  if (normalizedKeyImg) {
+    const choiceImgs = [
+      normalizeImageUrl_(row[3]).toLowerCase(),
+      normalizeImageUrl_(row[5]).toLowerCase(),
+      normalizeImageUrl_(row[7]).toLowerCase(),
+      normalizeImageUrl_(row[9]).toLowerCase()
+    ];
+    for (let i = 0; i < 4; i++) {
+      if (choiceImgs[i] && choiceImgs[i] === normalizedKeyImg) {
+        return i + 1;
+      }
+    }
+  }
+
+  // 4) ตรวจรหัสย่อ 1-4 หรือ ก-ง (กรณีตัวเลือกเป็นรูปภาพล้วน)
+  const shortAliasMap = {
+    '1': 1, 'ก': 1, 'ก.': 1,
+    '2': 2, 'ข': 2, 'ข.': 2,
+    '3': 3, 'ค': 3, 'ค.': 3,
+    '4': 4, 'ง': 4, 'ง.': 4
+  };
+  if (shortAliasMap[rawKey] && matchedIndices.length === 0) {
+    return shortAliasMap[rawKey];
+  }
+
+  return matchedIndices.length > 0 ? matchedIndices[0] : 0;
+}
+
+function isStudentAnswerCorrect_(row, choiceIndex, fallbackAnswerText) {
+  const rawKey = row[10] !== undefined && row[10] !== null
+    ? row[10].toString().trim().toLowerCase()
+    : '';
+  if (!rawKey) return false;
+
+  const idx = parseInt(choiceIndex, 10);
+  const detectedIdx = detectCorrectChoiceIndex_(row);
+  if (detectedIdx >= 1 && detectedIdx <= 4 && idx >= 1 && idx <= 4) {
+    return idx === detectedIdx;
+  }
+
+  const choiceTexts = [
+    row[2] ? row[2].toString().trim().toLowerCase() : '',
+    row[4] ? row[4].toString().trim().toLowerCase() : '',
+    row[6] ? row[6].toString().trim().toLowerCase() : '',
+    row[8] ? row[8].toString().trim().toLowerCase() : ''
+  ];
   const selectedText = (idx >= 1 && idx <= 4)
     ? choiceTexts[idx - 1]
     : String(fallbackAnswerText || '').trim().toLowerCase();
-
-  // 1) ถ้ามีตัวเลือกใดมีข้อความตรงกับช่องเฉลย ให้ตรวจด้วยข้อความตรงตัวก่อนเสมอ (มาตรฐานเดิม 100%)
-  const anyChoiceMatchesKeyByText = choiceTexts.some(function(t) {
-    return t !== '' && t === rawKey;
-  });
-  if (anyChoiceMatchesKeyByText) {
-    return selectedText !== '' && selectedText === rawKey;
-  }
-
-  // 2) กรณีตัวเลือกเป็นรูปภาพล้วน (ไม่มีข้อความ) แล้วครูใส่ลิงก์รูป หรือใส่เลข 1-4 / ก-ง ในช่องเฉลย
-  if (idx >= 1 && idx <= 4) {
-    const selectedImg = choiceImgs[idx - 1];
-    const normalizedKeyImg = normalizeImageUrl_(row[10]).toLowerCase();
-    if (selectedImg && normalizedKeyImg && selectedImg === normalizedKeyImg) {
-      return true;
-    }
-    const indexAliasMap = {
-      '1': 1, 'ตัวเลือก 1': 1, 'ตัวเลือกที่ 1': 1, 'ก': 1, 'ก.': 1,
-      '2': 2, 'ตัวเลือก 2': 2, 'ตัวเลือกที่ 2': 2, 'ข': 2, 'ข.': 2,
-      '3': 3, 'ตัวเลือก 3': 3, 'ตัวเลือกที่ 3': 3, 'ค': 3, 'ค.': 3,
-      '4': 4, 'ตัวเลือก 4': 4, 'ตัวเลือกที่ 4': 4, 'ง': 4, 'ง.': 4
-    };
-    if (indexAliasMap[rawKey] === idx) {
-      return true;
-    }
-  }
 
   return selectedText !== '' && selectedText === rawKey;
 }
@@ -975,7 +1026,6 @@ function handleSubmitQuiz_(body) {
   const subjectName = String(body.subject || '').trim();
   const subCfg = getSubjectConfigByName_(ss, subjectName, isAdmin);
 
-  // 🔒 ดักจับความปลอดภัยขั้นสุดท้ายฝั่ง Server: ถ้าเลยเวลาปิดระบบแล้ว ไม่บันทึกคะแนนลงชีต
   if (subCfg.deadlineMs && Date.now() > subCfg.deadlineMs) {
     return {
       ok: true,
@@ -1014,7 +1064,7 @@ function handleSubmitQuiz_(body) {
     const ans = studentAnswers[i];
     const rowIdx = parseInt(ans.id, 10);
     if (isNaN(rowIdx) || rowIdx < 0 || rowIdx >= data.length) continue;
-    if (seenRowIds[rowIdx]) continue; // ป้องกันส่งข้อซ้ำ
+    if (seenRowIds[rowIdx]) continue;
     seenRowIds[rowIdx] = true;
 
     if (isStudentAnswerCorrect_(data[rowIdx], ans.choiceIndex, ans.answer)) {
@@ -1033,10 +1083,9 @@ function handleSubmitQuiz_(body) {
     const scoreSheet = ss.getSheetByName(CONFIG.SCORE_SHEET_NAME);
     const nextRow = scoreSheet.getLastRow() + 1;
 
-    // ป้องกัน Google Sheets แปลงเลขห้อง (เช่น 5/7) และรหัสนักเรียนเป็นวันที่หรือตัดเลข 0 นำหน้า
-    scoreSheet.getRange(nextRow, 3).setNumberFormat('@'); // ห้อง
-    scoreSheet.getRange(nextRow, 7).setNumberFormat('@'); // ตอน
-    scoreSheet.getRange(nextRow, 8).setNumberFormat('@'); // รหัสนักเรียน
+    scoreSheet.getRange(nextRow, 3).setNumberFormat('@');
+    scoreSheet.getRange(nextRow, 7).setNumberFormat('@');
+    scoreSheet.getRange(nextRow, 8).setNumberFormat('@');
 
     scoreSheet.getRange(nextRow, 1, 1, 12).setValues([[
       new Date(),
@@ -1053,7 +1102,6 @@ function handleSubmitQuiz_(body) {
       loggedInEmail || '-'
     ]]);
 
-    // หากนักเรียน Login ด้วย Gmail ให้บันทึก/อัปเดตข้อมูลส่วนตัวอัตโนมัติ
     let updatedProfile = null;
     if (loggedInEmail) {
       updatedProfile = upsertUserProfile_(ss, loggedInEmail, {
@@ -1086,9 +1134,6 @@ function handleSubmitQuiz_(body) {
    5. Score Lookup (ใช้ .getDisplayValues() 100% ป้องกันบั๊กห้องกลายเป็นวันที่)
    ============================================================================ */
 
-/**
- * อ่านแถวคะแนนจากชีต คะแนนนักเรียน โดยรองรับทั้งรูปแบบใหม่ 12 คอลัมน์ และรูปแบบเดิม 8 คอลัมน์
- */
 function readAllScoreRecords_(ss) {
   const scoreSheet = ss.getSheetByName(CONFIG.SCORE_SHEET_NAME);
   if (!scoreSheet) return [];
@@ -1099,7 +1144,6 @@ function readAllScoreRecords_(ss) {
   const header = scoreSheet.getRange(1, 1, 1, lastCol).getDisplayValues()[0];
   const isLegacy8Col = (String(header[1] || '').trim() === 'ห้อง');
 
-  // ⚠️ สำคัญมาก: ต้องใช้ .getDisplayValues() เท่านั้น เพื่อป้องกันห้องเช่น 5/7 กลายเป็น Date Object
   const data = scoreSheet.getRange(2, 1, lastRow - 1, lastCol).getDisplayValues();
   const records = [];
 
@@ -1300,7 +1344,7 @@ function handleGetHighestScore_(body) {
 }
 
 /* ============================================================================
-   6. Admin Dashboard: Manage Deadlines, Subject Visibility, Scores & CSV Export
+   6. Admin Dashboard: Manage Deadlines, Subject Visibility, Scores & PIN
    ============================================================================ */
 
 function handleAdminGetDashboard_(body) {
@@ -1415,5 +1459,473 @@ function handleAdminChangePin_(body) {
   return {
     ok: true,
     message: 'เปลี่ยนรหัส PIN สำหรับเข้าโหมดครู (Admin) เรียบร้อยแล้วครับ'
+  };
+}
+
+/* ============================================================================
+   7. Admin Web Question Bank & Subject Manager + Direct Drive Image Upload
+   ============================================================================ */
+
+function validateNewSubjectSheetName_(name) {
+  const clean = String(name || '').trim();
+  if (!clean) {
+    throw new Error('กรุณาระบุชื่อรายวิชา');
+  }
+  if (clean.length > 80) {
+    throw new Error('ชื่อรายวิชายาวเกินไป (ไม่เกิน 80 ตัวอักษร)');
+  }
+  if (/[\\/?*\[\]:]/.test(clean)) {
+    throw new Error('ชื่อรายวิชาห้ามมีอักขระพิเศษ \\ / ? * [ ] :');
+  }
+  if (isSystemSheetName_(clean)) {
+    throw new Error('ชื่อนี้ซ้ำกับชีตระบบและห้ามขึ้นต้นด้วยเครื่องหมายขีดล่าง (_)');
+  }
+  return clean;
+}
+
+function handleAdminCreateSubject_(body) {
+  const ss = getSpreadsheet_();
+  ensureSystemSheets_(ss);
+  const admin = requireAdmin_(body.sessionToken);
+
+  const sheetName = validateNewSubjectSheetName_(body.sheetName);
+  if (ss.getSheetByName(sheetName)) {
+    throw new Error('มีรายวิชาชื่อ "' + sheetName + '" อยู่ในระบบแล้วครับ');
+  }
+
+  const qCount = Math.max(1, parseInt(body.questionCount, 10) || CONFIG.DEFAULT_QUESTION_COUNT);
+  const passScore = Math.max(1, parseFloat(body.passingScore) || CONFIG.DEFAULT_PASSING_SCORE);
+  const displayTitle = String(body.displayTitle || '').trim() || ('งานสอบซ่อมเก็บคะแนน ' + sheetName);
+  const visibleStr = body.visible === false ? 'FALSE' : 'TRUE';
+  const description = 'ให้นักเรียนทำโจทย์ชุดนี้ ให้ได้คะแนนมากกว่าหรือเท่ากับ ' + passScore + ' คะแนนขึ้นไป';
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    const newSheet = ss.insertSheet(sheetName);
+    const headerRange = newSheet.getRange(1, 1, 1, 11);
+    headerRange.setValues([QUESTION_SHEET_HEADERS]);
+    headerRange
+      .setFontWeight('bold')
+      .setBackground('#173058')
+      .setFontColor('#ffffff')
+      .setHorizontalAlignment('center');
+    newSheet.setFrozenRows(1);
+
+    const cfgSheet = ss.getSheetByName(CONFIG.SUBJECT_CONFIG_SHEET_NAME);
+    const nowStamp = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm') + ' (' + admin.email + ')';
+    cfgSheet.appendRow([
+      sheetName,
+      displayTitle,
+      visibleStr,
+      '',
+      qCount,
+      passScore,
+      description,
+      nowStamp
+    ]);
+
+    return {
+      ok: true,
+      message: 'สร้างรายวิชา "' + sheetName + '" เรียบร้อยแล้ว สามารถเพิ่มข้อสอบได้เลย!',
+      createdSubject: sheetName,
+      subjects: getSubjectsWithConfig_(ss, true)
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleAdminRenameSubject_(body) {
+  const ss = getSpreadsheet_();
+  ensureSystemSheets_(ss);
+  const admin = requireAdmin_(body.sessionToken);
+
+  const oldName = String(body.oldSheetName || '').trim();
+  const newName = validateNewSubjectSheetName_(body.newSheetName);
+
+  if (!oldName || isSystemSheetName_(oldName)) {
+    throw new Error('ไม่สามารถเปลี่ยนชื่อชีตระบบได้');
+  }
+  if (oldName === newName) {
+    return {
+      ok: true,
+      message: 'ชื่อรายวิชาเหมือนเดิม',
+      renamedSubject: newName,
+      subjects: getSubjectsWithConfig_(ss, true)
+    };
+  }
+
+  const sheet = ss.getSheetByName(oldName);
+  if (!sheet) {
+    throw new Error('ไม่พบรายวิชา "' + oldName + '"');
+  }
+  if (ss.getSheetByName(newName)) {
+    throw new Error('มีรายวิชาชื่อ "' + newName + '" อยู่ในระบบแล้ว');
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    sheet.setName(newName);
+
+    // อัปเดตชื่อใน _ตั้งค่าวิชา
+    const cfgSheet = ss.getSheetByName(CONFIG.SUBJECT_CONFIG_SHEET_NAME);
+    if (cfgSheet && cfgSheet.getLastRow() >= 2) {
+      const vals = cfgSheet.getRange(2, 1, cfgSheet.getLastRow() - 1, 2).getDisplayValues();
+      const nowStamp = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'dd/MM/yyyy HH:mm') + ' (' + admin.email + ')';
+      for (let i = 0; i < vals.length; i++) {
+        if (String(vals[i][0] || '').trim() === oldName) {
+          const r = i + 2;
+          cfgSheet.getRange(r, 1).setValue(newName);
+          const oldDisplay = String(vals[i][1] || '').trim();
+          if (!oldDisplay || oldDisplay === ('งานสอบซ่อมเก็บคะแนน ' + oldName)) {
+            cfgSheet.getRange(r, 2).setValue('งานสอบซ่อมเก็บคะแนน ' + newName);
+          }
+          cfgSheet.getRange(r, 8).setValue(nowStamp);
+        }
+      }
+    }
+
+    // อัปเดตชื่อวิชาในชีต คะแนนนักเรียน เพื่อให้ประวัติคะแนนเดิมเชื่อมกับชื่อวิชาใหม่ต่อเนื่อง
+    const scoreSheet = ss.getSheetByName(CONFIG.SCORE_SHEET_NAME);
+    if (scoreSheet && scoreSheet.getLastRow() >= 2) {
+      const subCol = scoreSheet.getRange(2, 2, scoreSheet.getLastRow() - 1, 1);
+      const subVals = subCol.getDisplayValues();
+      let changed = false;
+      for (let i = 0; i < subVals.length; i++) {
+        if (String(subVals[i][0] || '').trim() === oldName) {
+          subVals[i][0] = newName;
+          changed = true;
+        }
+      }
+      if (changed) {
+        subCol.setValues(subVals);
+      }
+    }
+
+    return {
+      ok: true,
+      message: 'เปลี่ยนชื่อรายวิชาเป็น "' + newName + '" เรียบร้อยแล้วครับ',
+      renamedSubject: newName,
+      subjects: getSubjectsWithConfig_(ss, true)
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleAdminDeleteSubject_(body) {
+  const ss = getSpreadsheet_();
+  ensureSystemSheets_(ss);
+  requireAdmin_(body.sessionToken);
+
+  const sheetName = String(body.sheetName || '').trim();
+  if (!sheetName || isSystemSheetName_(sheetName)) {
+    throw new Error('ไม่สามารถลบชีตระบบได้');
+  }
+
+  const sheet = ss.getSheetByName(sheetName);
+  if (!sheet) {
+    throw new Error('ไม่พบรายวิชา "' + sheetName + '"');
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    ss.deleteSheet(sheet);
+
+    const cfgSheet = ss.getSheetByName(CONFIG.SUBJECT_CONFIG_SHEET_NAME);
+    if (cfgSheet && cfgSheet.getLastRow() >= 2) {
+      const names = cfgSheet.getRange(2, 1, cfgSheet.getLastRow() - 1, 1).getDisplayValues();
+      for (let i = names.length - 1; i >= 0; i--) {
+        if (String(names[i][0] || '').trim() === sheetName) {
+          cfgSheet.deleteRow(i + 2);
+        }
+      }
+    }
+
+    return {
+      ok: true,
+      message: 'ลบรายวิชา "' + sheetName + '" เรียบร้อยแล้วครับ',
+      subjects: getSubjectsWithConfig_(ss, true)
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function readQuestionsForAdmin_(sheet) {
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 2) return [];
+
+  const data = sheet.getRange(2, 1, lastRow - 1, 11).getDisplayValues();
+  const list = [];
+
+  for (let i = 0; i < data.length; i++) {
+    const r = data[i];
+    const hasAnyContent = r.some(function(cell) {
+      return cell !== null && cell !== undefined && String(cell).trim() !== '';
+    });
+    if (!hasAnyContent) continue;
+
+    list.push({
+      seqNo: list.length + 1,
+      sheetRow: i + 2, // แถวจริงใน Google Sheets (1-indexed)
+      question: String(r[0] || '').trim(),
+      qImg: normalizeImageUrl_(r[1]),
+      c1: String(r[2] || '').trim(),
+      c1Img: normalizeImageUrl_(r[3]),
+      c2: String(r[4] || '').trim(),
+      c2Img: normalizeImageUrl_(r[5]),
+      c3: String(r[6] || '').trim(),
+      c3Img: normalizeImageUrl_(r[7]),
+      c4: String(r[8] || '').trim(),
+      c4Img: normalizeImageUrl_(r[9]),
+      answerKey: String(r[10] || '').trim(),
+      correctChoiceIndex: detectCorrectChoiceIndex_(r)
+    });
+  }
+  return list;
+}
+
+function handleAdminListQuestions_(body) {
+  const ss = getSpreadsheet_();
+  ensureSystemSheets_(ss);
+  requireAdmin_(body.sessionToken);
+
+  const subjectName = String(body.subject || '').trim();
+  if (!subjectName || isSystemSheetName_(subjectName)) {
+    throw new Error('กรุณาเลือกรายวิชาที่ต้องการจัดการข้อสอบ');
+  }
+
+  const sheet = ss.getSheetByName(subjectName);
+  if (!sheet) {
+    throw new Error('ไม่พบชีตวิชา "' + subjectName + '"');
+  }
+
+  return {
+    ok: true,
+    subject: subjectName,
+    questions: readQuestionsForAdmin_(sheet)
+  };
+}
+
+function handleAdminSaveQuestion_(body) {
+  const ss = getSpreadsheet_();
+  ensureSystemSheets_(ss);
+  requireAdmin_(body.sessionToken);
+
+  const subjectName = String(body.subject || '').trim();
+  if (!subjectName || isSystemSheetName_(subjectName)) {
+    throw new Error('รายวิชาไม่ถูกต้อง');
+  }
+
+  const sheet = ss.getSheetByName(subjectName);
+  if (!sheet) {
+    throw new Error('ไม่พบชีตวิชา "' + subjectName + '"');
+  }
+
+  const q = body.questionData || {};
+  const questionText = String(q.question || '').trim();
+  const qImg = normalizeImageUrl_(q.qImg);
+
+  if (!questionText && !qImg) {
+    throw new Error('กรุณาพิมพ์ข้อความโจทย์ หรือแนบรูปภาพโจทย์อย่างน้อย 1 อย่างครับ');
+  }
+
+  const c1 = String(q.c1 || '').trim();
+  const c1Img = normalizeImageUrl_(q.c1Img);
+  const c2 = String(q.c2 || '').trim();
+  const c2Img = normalizeImageUrl_(q.c2Img);
+  const c3 = String(q.c3 || '').trim();
+  const c3Img = normalizeImageUrl_(q.c3Img);
+  const c4 = String(q.c4 || '').trim();
+  const c4Img = normalizeImageUrl_(q.c4Img);
+
+  const choicesCheck = [
+    { idx: 1, t: c1, img: c1Img },
+    { idx: 2, t: c2, img: c2Img },
+    { idx: 3, t: c3, img: c3Img },
+    { idx: 4, t: c4, img: c4Img }
+  ];
+  for (let i = 0; i < 4; i++) {
+    if (!choicesCheck[i].t && !choicesCheck[i].img) {
+      throw new Error('ตัวเลือกที่ ' + (i + 1) + ' ยังว่างอยู่ กรุณาใส่ข้อความหรือแนบรูปภาพครับ');
+    }
+  }
+
+  const correctIdx = parseInt(q.correctChoiceIndex, 10);
+  if (!(correctIdx >= 1 && correctIdx <= 4)) {
+    throw new Error('กรุณาคลิกเลือกข้อที่เป็น “เฉลยที่ถูกต้อง” (ตัวเลือก 1–4) ก่อนบันทึกครับ');
+  }
+
+  // สร้างค่าสำหรับบันทึกลงคอลัมน์ K (เฉลย) ให้ทั้งอ่านง่ายในชีตและตรวจแม่นยำ 100%
+  const pickedText = choicesCheck[correctIdx - 1].t;
+  const sameTextCount = choicesCheck.filter(function(item) {
+    return item.t !== '' && item.t.toLowerCase() === pickedText.toLowerCase();
+  }).length;
+
+  let answerKeyToStore = '';
+  if (pickedText !== '' && sameTextCount === 1) {
+    answerKeyToStore = pickedText;
+  } else {
+    // กรณีตัวเลือกเป็นรูปภาพล้วน หรือมีข้อความซ้ำกันแต่คนละรูป
+    answerKeyToStore = 'ตัวเลือก ' + correctIdx;
+  }
+
+  const rowValues = [
+    questionText,
+    qImg,
+    c1,
+    c1Img,
+    c2,
+    c2Img,
+    c3,
+    c3Img,
+    c4,
+    c4Img,
+    answerKeyToStore
+  ];
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    if (sheet.getLastRow() === 0) {
+      sheet.appendRow(QUESTION_SHEET_HEADERS);
+      sheet.setFrozenRows(1);
+    }
+
+    const editRow = parseInt(body.sheetRow, 10);
+    let targetRow = 0;
+    let isUpdate = false;
+
+    if (!isNaN(editRow) && editRow >= 2 && editRow <= sheet.getLastRow()) {
+      targetRow = editRow;
+      isUpdate = true;
+    } else {
+      targetRow = Math.max(2, sheet.getLastRow() + 1);
+    }
+
+    // บังคับฟอร์แมตเป็น Plain Text (@) ทุกช่อง ป้องกันเศษส่วนเช่น 1/2 หรือ 5/7 เพี้ยนเป็นวันที่ใน Google Sheets
+    const targetRange = sheet.getRange(targetRow, 1, 1, 11);
+    targetRange.setNumberFormat('@');
+    targetRange.setValues([rowValues]);
+
+    return {
+      ok: true,
+      message: isUpdate ? 'บันทึกการแก้ไขข้อสอบเรียบร้อยแล้วครับ' : 'เพิ่มข้อสอบข้อใหม่ลงในคลังเรียบร้อยแล้วครับ',
+      savedSheetRow: targetRow,
+      questions: readQuestionsForAdmin_(sheet),
+      subjects: getSubjectsWithConfig_(ss, true)
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function handleAdminDeleteQuestion_(body) {
+  const ss = getSpreadsheet_();
+  ensureSystemSheets_(ss);
+  requireAdmin_(body.sessionToken);
+
+  const subjectName = String(body.subject || '').trim();
+  if (!subjectName || isSystemSheetName_(subjectName)) {
+    throw new Error('รายวิชาไม่ถูกต้อง');
+  }
+
+  const sheet = ss.getSheetByName(subjectName);
+  if (!sheet) {
+    throw new Error('ไม่พบชีตวิชา "' + subjectName + '"');
+  }
+
+  const sheetRow = parseInt(body.sheetRow, 10);
+  if (isNaN(sheetRow) || sheetRow < 2 || sheetRow > sheet.getLastRow()) {
+    throw new Error('ไม่พบแถวข้อสอบที่ต้องการลบ กรุณารีเฟรชรายการข้อสอบอีกครั้ง');
+  }
+
+  const lock = LockService.getScriptLock();
+  lock.waitLock(15000);
+  try {
+    sheet.deleteRow(sheetRow);
+    return {
+      ok: true,
+      message: 'ลบข้อสอบออกจากคลังเรียบร้อยแล้วครับ',
+      questions: readQuestionsForAdmin_(sheet),
+      subjects: getSubjectsWithConfig_(ss, true)
+    };
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function getOrCreateExamImagesFolder_() {
+  let parentFolder = null;
+  if (CONFIG.DRIVE_PROJECT_FOLDER_ID) {
+    try {
+      parentFolder = DriveApp.getFolderById(CONFIG.DRIVE_PROJECT_FOLDER_ID);
+    } catch (_) {
+      parentFolder = null;
+    }
+  }
+  if (!parentFolder) {
+    parentFolder = DriveApp.getRootFolder();
+  }
+
+  const iter = parentFolder.getFoldersByName(CONFIG.EXAM_IMAGES_FOLDER_NAME);
+  if (iter.hasNext()) {
+    return iter.next();
+  }
+
+  const created = parentFolder.createFolder(CONFIG.EXAM_IMAGES_FOLDER_NAME);
+  try {
+    created.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+  } catch (_) {}
+  return created;
+}
+
+function handleAdminUploadImage_(body) {
+  requireAdmin_(body.sessionToken);
+
+  let b64 = String(body.base64Data || '').trim();
+  if (!b64) {
+    throw new Error('ไม่พบข้อมูลไฟล์รูปภาพที่ส่งมา');
+  }
+  // ตัด prefix data:image/...;base64, ออกหากติดมาด้วย
+  const commaIdx = b64.indexOf(',');
+  if (b64.startsWith('data:') && commaIdx !== -1) {
+    b64 = b64.substring(commaIdx + 1);
+  }
+
+  const allowedMimes = {
+    'image/png': '.png',
+    'image/jpeg': '.jpg',
+    'image/jpg': '.jpg',
+    'image/webp': '.webp',
+    'image/gif': '.gif'
+  };
+  const rawMime = String(body.mimeType || 'image/png').toLowerCase().trim();
+  const safeMime = allowedMimes[rawMime] ? (rawMime === 'image/jpg' ? 'image/jpeg' : rawMime) : 'image/png';
+  const ext = allowedMimes[rawMime] || '.png';
+
+  const subjectTag = String(body.subject || 'EXAM').replace(/[^a-zA-Z0-9ก-๙_-]/g, '_');
+  const stamp = Utilities.formatDate(new Date(), 'Asia/Bangkok', 'yyyyMMdd_HHmmss');
+  const origName = String(body.fileName || '').replace(/[^a-zA-Z0-9ก-๙._-]/g, '');
+  const finalName = origName || (subjectTag + '_' + stamp + ext);
+
+  const bytes = Utilities.base64Decode(b64);
+  const blob = Utilities.newBlob(bytes, safeMime, finalName);
+  const folder = getOrCreateExamImagesFolder_();
+  const file = folder.createFile(blob);
+
+  // เปิดสิทธิ์ให้ทุกคนที่มีลิงก์ดูรูปประกอบข้อสอบได้ (เพื่อให้แสดงบน Safari ของนักเรียนที่ไม่ได้ล็อกอิน Google ได้ 100%)
+  file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
+
+  const fileId = file.getId();
+  return {
+    ok: true,
+    fileId: fileId,
+    fileName: finalName,
+    imageUrl: 'https://lh3.googleusercontent.com/d/' + fileId
   };
 }
